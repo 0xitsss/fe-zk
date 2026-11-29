@@ -10,6 +10,7 @@ Usage: emit_fe.py <dir> <fixture .fe> <config .fe> <name> [--vectors] [--min-bit
                 `MAX_PROOF_WORDS`, `verify`.
                 With --min-bits N it also asserts at compile time that the conjectured soundness
                 (Plonky3's `log_blowup * num_queries + query_pow_bits`) is at least N.
+                The module always `static_assert`s one quotient chunk.
 
 Only data is converted; no value is computed here except the proof length, which is asserted
 against the length of the emitted word list.
@@ -215,6 +216,8 @@ def main():
     w(f"pub const CONJECTURED_BITS: u256 = {conj}")
     if min_bits is not None:
         w(f"static_assert(CONJECTURED_BITS >= {min_bits})")
+    w("/// The verifier supports one quotient chunk.")
+    w(f"static_assert({air_ty}::QUOTIENT_CHUNKS_COUNT == 1)")
     w("")
     w("/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see")
     w("/// `docs/DESIGN.md`).")

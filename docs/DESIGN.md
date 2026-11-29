@@ -6,17 +6,20 @@ Findings from probes under `scripts/probe/`, run with `fe 26.5.0 (3dab95f)`.
 Each probe runs with `fe test <file>`. The `encap` probe is a separate ingot run with
 `fe test` inside `scripts/probe/encap`, and it is expected to fail to compile.
 
-| Feature | Works? | Probe | Notes |
-|---|---|---|---|
-| Trait with associated `const` (`const MODULUS: u256`) | yes | `field_trait.fe` | `F::MODULUS` usable in generic code |
-| Const generics over `u256` (`struct Fp<const P: u256>`) | yes | `field_trait.fe` | One impl serves KoalaBear and BabyBear |
-| Generic functions over a trait bound (`fn f<F: Field + Copy>`) | yes | `field_trait.fe` | |
-| Generic array length (`fn sum<F, const N: usize>(xs: [F; N])`) | yes | `field_trait.fe` | `for x in xs` works |
-| `addmod` / `mulmod` | yes | `field_trait.fe` | `std::evm::crypto::{addmod, mulmod}`, also `const fn` |
-| Precompile call with success and returndata length check | yes | `pairing.fe` | `Call.raw_staticcall` returns `RawCallOutcome { success, returndata_len }` |
-| Message with a fixed array argument (`[u256; 12]`) | yes | `pairing.fe` | ABI `uint256[12]` |
-| Gas measurement in tests | yes | `pairing.fe` | `evm.gas()` before and after `evm.call`, reported via an event and `fe test --show-logs` |
-| Private struct fields across modules | enforced | `encap/` | `Fr { v: 100 }` outside the defining module fails: `` `v` is not visible `` |
+| Feature                                                                                             | Works?   | Probe            | Notes                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------- | -------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Trait with associated `const` (`const MODULUS: u256`)                                               | yes      | `field_trait.fe` | `F::MODULUS` usable in generic code                                                                                                     |
+| Const generics over `u256` (`struct Fp<const P: u256>`)                                             | yes      | `field_trait.fe` | One impl serves KoalaBear and BabyBear                                                                                                  |
+| Generic functions over a trait bound (`fn f<F: Field + Copy>`)                                      | yes      | `field_trait.fe` |                                                                                                                                         |
+| Generic array length (`fn sum<F, const N: usize>(xs: [F; N])`)                                      | yes      | `field_trait.fe` | `for x in xs` works                                                                                                                     |
+| `addmod` / `mulmod`                                                                                 | yes      | `field_trait.fe` | `std::evm::crypto::{addmod, mulmod}`, also `const fn`                                                                                   |
+| Precompile call with success and returndata length check                                            | yes      | `pairing.fe`     | `Call.raw_staticcall` returns `RawCallOutcome { success, returndata_len }`                                                              |
+| Message with a fixed array argument (`[u256; 12]`)                                                  | yes      | `pairing.fe`     | ABI `uint256[12]`                                                                                                                       |
+| Gas measurement in tests                                                                            | yes      | `pairing.fe`     | `evm.gas()` before and after `evm.call`, reported via an event and `fe test --show-logs`                                                |
+| Private struct fields across modules                                                                | enforced | `encap/`         | `Fr { v: 100 }` outside the defining module fails: `` `v` is not visible ``                                                             |
+| Generic `const fn` with an effect (`uses` / `with`), two providers, associated const from that call | yes      | `const_air.fe`   | One `eval` runs at compile time and at runtime. A `const fn` cannot index a `MemArray`. An array length's const generic must be `usize` |
+
+A repeat `[E::zero(); A::WIDTH]` whose length is a `u256` associated const typechecks, then `fe test` on fe 26.5.0 panics in the native backend (`CTFE result type differs from its immutable request`). The verifier sizes those arrays with `WIDTH_LEN` / `PUBLIC_LEN` (`usize`).
 
 ### Notes on the standard library
 
@@ -116,15 +119,15 @@ The readable implementations stay in the library as references: `reference_posei
 `permute_generic<F: Field>` (the one-implementation-for-every-field highlight). Production paths are generated,
 scalar-local, unrolled permutations on raw `u256` with lazy reduction, tested equal to the references:
 
-| function | array / generic | fast path |
-|---|---|---|
-| `poseidon_1` (t=2) | 33.3k | 19.7k |
-| `poseidon_2` (t=3) | 93.9k | 25.6k |
-| `poseidon_3` (t=4) | 131k | 31.5k |
-| `poseidon_4` (t=5) | 180k | 39.9k |
-| `poseidon_5` (t=6) | 227k | 47.2k |
-| Poseidon2 BN254 t=3 | 56.7k | 19.5k |
-| Poseidon2 KoalaBear t=16 | 149.5k | 42.2k |
+| function                 | array / generic | fast path |
+| ------------------------ | --------------- | --------- |
+| `poseidon_1` (t=2)       | 33.3k           | 19.7k     |
+| `poseidon_2` (t=3)       | 93.9k           | 25.6k     |
+| `poseidon_3` (t=4)       | 131k            | 31.5k     |
+| `poseidon_4` (t=5)       | 180k            | 39.9k     |
+| `poseidon_5` (t=6)       | 227k            | 47.2k     |
+| Poseidon2 BN254 t=3      | 56.7k           | 19.5k     |
+| Poseidon2 KoalaBear t=16 | 149.5k          | 42.2k     |
 
 Bounds behind the lazy reduction: `R < 0.19 * 2^256`, so up to 5 values below R sum without overflow; KoalaBear lanes
 stay below `36p < 2^37` before the S-box, and the cube stays below `2^111`. Each bound is restated in a comment next
@@ -244,11 +247,11 @@ assertions. PLONK key construction: 1.05M gas at runtime before, 673 gas now; ha
 `p = b1 (1 - b2 - b3)`, `q = p b0`, `next = q + alive (p - q)`), 1792 per generation; public signals
 `[startCommit, endCommit]`, each `Poseidon(lo128, hi128)` of the packed board; the start board is private.
 
-| N | constraints | ptau | setup | prove | peak RSS |
-|---|---|---|---|---|---|
-| 64 | 115 424 | 2^17 | 105 s | 22 s | 2.0 GB |
-| 512 | 918 240 | 2^20 | 1066 s | 90 s | 8.8 GB |
-| 1024 | 1 835 744 | 2^21 | 1705 s | 144 s | 15.5 GB |
+| N    | constraints | ptau | setup  | prove | peak RSS |
+| ---- | ----------- | ---- | ------ | ----- | -------- |
+| 64   | 115 424     | 2^17 | 105 s  | 22 s  | 2.0 GB   |
+| 512  | 918 240     | 2^20 | 1066 s | 90 s  | 8.8 GB   |
+| 1024 | 1 835 744   | 2^21 | 1705 s | 144 s | 15.5 GB  |
 
 `advanceProven(endLo, endHi, proof)` recomputes both commitments with `poseidon_2`, calls the generated
 `Life512Verifier` and stores the end board: 512 generations in one transaction. Gas (revm, execution): 512 `step()` calls
@@ -274,7 +277,7 @@ changed for a verifier of this shape (no zk, no preprocessed trace, arity 2, cap
 
 - **Transcript domain separators** (`p3_challenger::fs`): uni-stark, the FRI PCS and FRI each open a
   `VerifierState` that first absorbs a seed: `protocol_id (version 1, name, length) || pattern_hash || u32be(len) ||
-  instance label || 0x80`, packed 3 bytes per field element after a length element. The instance label carries the
+instance label || 0x80`, packed 3 bytes per field element after a length element. The instance label carries the
   shape (uni-stark: degree bits, width, preprocessed width, periodic columns, quotient chunks, next-row flags; PCS:
   commitments / matrices / points; FRI: `log_blowup`, `max_log_arity`, each round's arity). The pattern hash is Keccak-256
   of the rendered interaction pattern and depends on the counts (public values, opened widths, final polynomial length,
@@ -310,16 +313,21 @@ An AIR is a unit struct that implements `Air` (`fri/air_fib.fe`: Fibonacci, 2 co
 
 ```fe
 pub trait Air {
-    const WIDTH: u256        // trace columns
-    const NUM_PUBLIC: u256   // public values (verify rejects any other count)
-    const MAX_DEGREE: u256   // constraint degree incl. selector, <= 2 (one quotient chunk)
-    fn eval(_ ctx: AirCtx) -> E   // folded constraints at zeta, Plonky3 assertion order
+    const WIDTH: u256
+    const WIDTH_LEN: usize      // WIDTH, as the usize an array length requires
+    const NUM_PUBLIC: u256
+    const PUBLIC_LEN: usize
+    const MAX_DEGREE: u256      // degree_multiple of eval on Sym, selector included
+    const QUOTIENT_CHUNKS_COUNT: u256 // next_power_of_two(max(MAX_DEGREE, 2) - 1); verify wants 1
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>)
 }
 ```
 
-`eval` reads `ctx.local[i]`, `ctx.next[i]` (columns at `zeta` and `zeta * g`) and `ctx.public_value(i)` and folds with
-`acc = ctx.assert_all|assert_first|assert_last|assert_transition(acc, constraint)`, which is
-`acc * alpha + selector * constraint`, the same as the Rust `AirBuilder` calls in the same order. Steps: (1) write the
+`eval` is one `const fn`. `with (Columns<Sym> = SymColumns {})` runs it at compile time and that degree is
+`MAX_DEGREE` (`degree_multiple` from p3-air 0.8.0: constants fold, `0` annihilates, `1` is the identity, `x - x` does
+not cancel; `is_transition` has degree 0). `with (Columns<E> = VerifierColumns { .. })` runs the same function at
+runtime and folds `acc * alpha + selector * constraint`. It reads `ctx.local(i)`, `ctx.next(i)` and
+`ctx.public_value(i)`. Steps: (1) write the
 Rust AIR in `vectors/plonky3-stark/src/main.rs` and prove it (`--air`); (2) write the Fe `impl Air`; (3) run
 `fe-zk-gen plonky3 ... --air <name>` (add the module and type to `air_info` in `gen/fe-zk-gen/src/plonky3.rs` and to the `AIRS` table of `emit_fe.py`, its byte-identical twin); (4) run `fri_suite` on the fixture (copy
 `src/tests/fri_mul.fe`). Constraints are the only AIR-specific code: width enters the proof layout, the transcript,
@@ -327,7 +335,7 @@ the Merkle leaf hash and the opening sums through `FriParams.width`, and `verify
 not `A::WIDTH`. Fe monomorphises `verify<A>`, so `A::WIDTH` and `A::eval` are compile-time and there is no dispatch:
 the secure Fibonacci verification costs 1,366,516 gas in the test runner after the generalisation, 1,349,487 before
 (+1.3 %, the loops over columns that replaced unrolled width-2 code, not the trait). Not supported: constraint degree
-above 2 (several quotient chunks; `verify` rejects `MAX_DEGREE > 2`), preprocessed or permutation traces, zero-knowledge
+above 2 (several quotient chunks; each contract `static_assert`s `QUOTIENT_CHUNKS_COUNT == 1`, and `verify` rejects `QUOTIENT_CHUNKS_COUNT != 1`), preprocessed or permutation traces, zero-knowledge
 mode, other fields (the base-field arithmetic of the hot paths is KoalaBear-specific).
 The proof is one flat `MemArray<u256>` whose layout (offsets are functions of the parameters) is documented at the top
 of `fri.fe`. Queries, fold rounds and Merkle levels are loops, so the code size does not depend on the configuration.
@@ -350,13 +358,13 @@ framework, measured before the optimisation below, so the absolute numbers are a
 same for all configurations because only constants differ; deployed contract: see `docs/GAS.md` for the current
 execution gas of the secure configuration):
 
-| `log_blowup` | queries | conjectured | proven (Johnson / unique) | proof words | Fe gas |
-|---:|---:|---:|---:|---:|---:|
-| 1 | 80 | 100 | 54 / 53 | 8,481 | 15,681,656 |
-| 2 | 40 | 100 | 57 / 47 | 4,641 | 8,082,989 |
-| 3 | 27 | 101 | 59 / 42 | 3,402 | 5,625,016 |
-| **4** | **20** | **100** | **59 / 38** | **2,721** | **4,293,638** |
-| 5 | 17 | 105 | 61 / 36 | 2,478 | 3,748,713 |
+| `log_blowup` | queries | conjectured | proven (Johnson / unique) | proof words |        Fe gas |
+| -----------: | ------: | ----------: | ------------------------: | ----------: | ------------: |
+|            1 |      80 |         100 |                   54 / 53 |       8,481 |    15,681,656 |
+|            2 |      40 |         100 |                   57 / 47 |       4,641 |     8,082,989 |
+|            3 |      27 |         101 |                   59 / 42 |       3,402 |     5,625,016 |
+|        **4** |  **20** |     **100** |               **59 / 38** |   **2,721** | **4,293,638** |
+|            5 |      17 |         105 |                   61 / 36 |       2,478 |     3,748,713 |
 
 Other axes at `log_blowup = 4`, 20 queries: `log_final = 1` instead of 3: 4,671,837 gas (3,081 words); 2^8 rows:
 3,514,576 (1,977 words); 2^12 rows: 5,108,141 (3,545 words). Chosen: 2^10 rows, `log_blowup = 4`, 20 queries,
@@ -374,17 +382,17 @@ non-canonical and transcript test still rejects). The profile came from a per-PC
 (a revm inspector, the throwaway `gas-run` variant is not committed) plus variants that return early at a chosen point.
 Measured steps, each on top of the previous (execution gas of `verify(uint256[2721],uint256[3])`):
 
-| Step | Gas |
-|---|---:|
-| baseline | 4,674,110 |
+| Step                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |       Gas |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------: |
+| baseline                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | 4,674,110 |
 | `Ext4::mul` with lazy reduction (one `% p` per coefficient, bound in `mul_lazy`); KoalaBear inversion as a straight-line addition chain (`Fp::inv_koalabear`); one reduced `1/(zeta - x)(zeta*g - x)` inversion per query instead of two; one `1/y0` per query and `y_{j+1} = y_j^2` for the fold points instead of a `pow`, a bit reversal and an inversion per round (`s_j = (-1)^(idx_j & 1) y_j`, see the comment in `check_query`); the query-independent part of the reduced opening (`alpha^k`, the claimed evaluations) computed once in `replay_transcript` | 2,839,632 |
-| proof copied with one `calldatacopy` instead of 2,721 `calldataload` + checked stores (`examples/fri_stark`) | 2,583,930 |
-| `betas`, `indices`, `alpha_pows` in `MemArray`s: a by-value struct with inline arrays is copied at every call (`check_query`, `open_input`) | 2,459,567 |
-| `climb_path`: the Merkle loop reads siblings through one pointer, unchecked counters | 2,367,941 |
-| `core::ptr::offset` multiplies by the element size with an overflow check; `offset_bytes(ptr, i * 32)` after a single range check does not | 1,975,142 |
-| fold rounds in raw `u256` lanes (`leaf8`: the 8 felts of a fold leaf are one word, one byte swap for all lanes; lane arithmetic with stated bounds; Horner of the final polynomial per lane) | 1,556,213 |
-| `verify` range-checks only the query-independent words up front; each query range-checks the words it reads (same verdict) | 1,442,214 |
-| unchecked reads inside `check_query`, y0 loop on pointers, `#[inline(always)]` on the small helpers | 1,384,751 |
+| proof copied with one `calldatacopy` instead of 2,721 `calldataload` + checked stores (`examples/fri_stark`)                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 2,583,930 |
+| `betas`, `indices`, `alpha_pows` in `MemArray`s: a by-value struct with inline arrays is copied at every call (`check_query`, `open_input`)                                                                                                                                                                                                                                                                                                                                                                                                                          | 2,459,567 |
+| `climb_path`: the Merkle loop reads siblings through one pointer, unchecked counters                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 | 2,367,941 |
+| `core::ptr::offset` multiplies by the element size with an overflow check; `offset_bytes(ptr, i * 32)` after a single range check does not                                                                                                                                                                                                                                                                                                                                                                                                                           | 1,975,142 |
+| fold rounds in raw `u256` lanes (`leaf8`: the 8 felts of a fold leaf are one word, one byte swap for all lanes; lane arithmetic with stated bounds; Horner of the final polynomial per lane)                                                                                                                                                                                                                                                                                                                                                                         | 1,556,213 |
+| `verify` range-checks only the query-independent words up front; each query range-checks the words it reads (same verdict)                                                                                                                                                                                                                                                                                                                                                                                                                                           | 1,442,214 |
+| unchecked reads inside `check_query`, y0 loop on pointers, `#[inline(always)]` on the small helpers                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | 1,384,751 |
 
 The transaction gas in `docs/GAS.md` (2,864,620) is no longer exec + intrinsic: with 87 kB of calldata it is the EIP-7623
 calldata floor (21,000 + 10 per calldata token), so only the execution column moved below it; a shorter proof (fewer queries,

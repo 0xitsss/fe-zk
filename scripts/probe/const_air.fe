@@ -1,0 +1,343 @@
+// Probe: const fn eval over an effect, two providers, an associated const filled from that
+// eval, a const method that indexes a fixed array, and const field arithmetic (addmod/mulmod,
+// including a schoolbook product in the shape of Ext4::mul_checked).
+//
+// What fe 26.5.0 accepts here: `const fn` + `uses (ctx: Columns<E>)`, `with` of two providers
+// (one at compile time, one at runtime), a trait associated const initialised from that eval,
+// a const method indexing `[u256; N]`, an array length taken from a `u256` associated const,
+// and `#[arithmetic(unchecked)]` inside a const fn.
+// What it rejects: indexing a `MemArray` from a const fn (`index` is not a const fn). The
+// verifier therefore copies columns into a fixed array before the const eval.
+use std::evm::crypto::{addmod, mulmod}
+
+const P: u256 = 0x7f000001
+
+trait Expr: Copy {
+    const fn zero() -> Self
+    const fn one() -> Self
+    const fn add(self, _ o: Self) -> Self
+    const fn sub(self, _ o: Self) -> Self
+    const fn mul(self, _ o: Self) -> Self
+    const fn neg(self) -> Self
+    const fn degree(self) -> u256
+}
+
+struct Sym {
+    is_const: bool,
+    value: u256,
+    deg: u256,
+}
+
+impl Copy for Sym {}
+
+impl Expr for Sym {
+    const fn zero() -> Self {
+        Sym { is_const: true, value: 0, deg: 0 }
+    }
+
+    const fn one() -> Self {
+        Sym { is_const: true, value: 1, deg: 0 }
+    }
+
+    const fn add(self, _ o: Self) -> Self {
+        if self.is_const && o.is_const {
+            return Sym { is_const: true, value: addmod(self.value, o.value, P), deg: 0 }
+        }
+        if self.is_const && self.value == 0 {
+            return o
+        }
+        if o.is_const && o.value == 0 {
+            return self
+        }
+        let d = if self.deg > o.deg { self.deg } else { o.deg }
+        Sym { is_const: false, value: 0, deg: d }
+    }
+
+    const fn sub(self, _ o: Self) -> Self {
+        self.add(o.neg())
+    }
+
+    const fn mul(self, _ o: Self) -> Self {
+        if self.is_const && o.is_const {
+            return Sym { is_const: true, value: mulmod(self.value, o.value, P), deg: 0 }
+        }
+        if (self.is_const && self.value == 0) || (o.is_const && o.value == 0) {
+            return Sym::zero()
+        }
+        if self.is_const && self.value == 1 {
+            return o
+        }
+        if o.is_const && o.value == 1 {
+            return self
+        }
+        Sym { is_const: false, value: 0, deg: self.deg + o.deg }
+    }
+
+    const fn neg(self) -> Self {
+        if self.is_const {
+            if self.value == 0 {
+                return self
+            }
+            return Sym { is_const: true, value: P - self.value, deg: 0 }
+        }
+        self
+    }
+
+    const fn degree(self) -> u256 {
+        self.deg
+    }
+}
+
+struct Num { v: u256 }
+
+impl Copy for Num {}
+
+impl Expr for Num {
+    const fn zero() -> Self {
+        Num { v: 0 }
+    }
+    const fn one() -> Self {
+        Num { v: 1 }
+    }
+    const fn add(self, _ o: Self) -> Self {
+        Num { v: addmod(self.v, o.v, P) }
+    }
+    const fn sub(self, _ o: Self) -> Self {
+        Num { v: addmod(self.v, P - o.v, P) }
+    }
+    const fn mul(self, _ o: Self) -> Self {
+        Num { v: mulmod(self.v, o.v, P) }
+    }
+    const fn neg(self) -> Self {
+        if self.v == 0 {
+            self
+        } else {
+            Num { v: P - self.v }
+        }
+    }
+    const fn degree(self) -> u256 {
+        0
+    }
+}
+
+trait Columns<E: Expr> {
+    const fn local(self, _ i: usize) -> E
+    const fn next(self, _ i: usize) -> E
+    const fn public_value(self, _ i: usize) -> E
+    const fn alpha(self) -> E
+    const fn is_first(self) -> E
+    const fn is_last(self) -> E
+    const fn is_transition(self) -> E
+    const fn assert_all(self, _ acc: E, _ c: E) -> E
+    const fn assert_first(self, _ acc: E, _ c: E) -> E
+    const fn assert_transition(self, _ acc: E, _ c: E) -> E
+}
+
+struct SymColumns {}
+
+impl Copy for SymColumns {}
+
+const fn sym_var(_ deg: u256) -> Sym {
+    Sym { is_const: false, value: 0, deg }
+}
+
+const fn fold_sym(_ acc: Sym, _ alpha: Sym, _ term: Sym) -> Sym {
+    acc.mul(alpha).add(term)
+}
+
+impl Columns<Sym> for SymColumns {
+    const fn local(self, _ i: usize) -> Sym {
+        sym_var(1)
+    }
+    const fn next(self, _ i: usize) -> Sym {
+        sym_var(1)
+    }
+    const fn public_value(self, _ i: usize) -> Sym {
+        sym_var(0)
+    }
+    const fn alpha(self) -> Sym {
+        sym_var(0)
+    }
+    const fn is_first(self) -> Sym {
+        sym_var(1)
+    }
+    const fn is_last(self) -> Sym {
+        sym_var(1)
+    }
+    const fn is_transition(self) -> Sym {
+        sym_var(0)
+    }
+    const fn assert_all(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), c)
+    }
+    const fn assert_first(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), self.is_first().mul(c))
+    }
+    const fn assert_transition(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), self.is_transition().mul(c))
+    }
+}
+
+struct NumColumns {
+    local0: u256,
+    next0: u256,
+    public0: u256,
+    alpha: u256,
+    is_first: u256,
+    is_last: u256,
+    is_transition: u256,
+}
+
+impl Copy for NumColumns {}
+
+const fn num_of(_ v: u256) -> Num {
+    Num { v }
+}
+
+impl Columns<Num> for NumColumns {
+    const fn local(self, _ i: usize) -> Num {
+        num_of(self.local0)
+    }
+    const fn next(self, _ i: usize) -> Num {
+        num_of(self.next0)
+    }
+    const fn public_value(self, _ i: usize) -> Num {
+        num_of(self.public0)
+    }
+    const fn alpha(self) -> Num {
+        num_of(self.alpha)
+    }
+    const fn is_first(self) -> Num {
+        num_of(self.is_first)
+    }
+    const fn is_last(self) -> Num {
+        num_of(self.is_last)
+    }
+    const fn is_transition(self) -> Num {
+        num_of(self.is_transition)
+    }
+    const fn assert_all(self, _ acc: Num, _ c: Num) -> Num {
+        acc.mul(self.alpha()).add(c)
+    }
+    const fn assert_first(self, _ acc: Num, _ c: Num) -> Num {
+        acc.mul(self.alpha()).add(self.is_first().mul(c))
+    }
+    const fn assert_transition(self, _ acc: Num, _ c: Num) -> Num {
+        acc.mul(self.alpha()).add(self.is_transition().mul(c))
+    }
+}
+
+const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    let l0 = ctx.local(0)
+    let n0 = ctx.next(0)
+    var acc = E::zero()
+    acc = ctx.assert_first(acc, l0.sub(ctx.public_value(0)))
+    ctx.assert_transition(acc, l0.add(E::one()).sub(n0))
+}
+
+const fn sym_degree() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        eval<Sym>().degree()
+    }
+}
+
+const DEGREE: u256 = sym_degree()
+
+static_assert(DEGREE == 2)
+
+trait Air {
+    const MAX_DEGREE: u256
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>)
+}
+
+struct FibAir {}
+
+impl Air for FibAir {
+    const MAX_DEGREE: u256 = sym_degree()
+
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        eval()
+    }
+}
+
+struct Row<const N: usize> {
+    cols: [u256; N],
+}
+
+impl<const N: usize> Copy for Row<N> {}
+
+impl<const N: usize> Row<N> {
+    const fn at(self, _ i: usize) -> u256 {
+        self.cols[i]
+    }
+}
+
+const fn row_sum<const N: usize>(_ row: Row<N>) -> u256 {
+    var acc: u256 = 0
+    var i: usize = 0
+    while i < N {
+        acc = addmod(acc, row.at(i), P)
+        i += 1
+    }
+    acc
+}
+
+const ROW: Row<2> = Row { cols: [3, 4] }
+const ROW_SUM: u256 = row_sum(ROW)
+
+const fn schoolbook(_ a0: u256, _ a1: u256, _ b0: u256, _ b1: u256) -> u256 {
+    let w: u256 = 3
+    addmod(mulmod(a0, b0, P), mulmod(w, mulmod(a1, b1, P), P), P)
+}
+
+const FOLDED: u256 = schoolbook(2, 3, 4, 5)
+
+#[arithmetic(unchecked)]
+const fn unchecked_add(_ a: u256, _ b: u256) -> u256 {
+    a + b
+}
+
+const UNCHECKED_SUM: u256 = unchecked_add(2, 3)
+
+#[test]
+fn const_air_probe() {
+    assert(DEGREE == 2)
+    assert(FibAir::MAX_DEGREE == DEGREE)
+    assert(ROW_SUM == 7)
+    assert(FOLDED == 53)
+    assert(UNCHECKED_SUM == 5)
+    let runtime = NumColumns {
+        local0: 5,
+        next0: 6,
+        public0: 1,
+        alpha: 3,
+        is_first: 1,
+        is_last: 0,
+        is_transition: 2,
+    }
+    with (Columns<Num> = runtime) {
+        let acc = eval<Num>()
+        // 0 * alpha + is_first * (5 - 1) = 4; then 4 * alpha + is_transition * (5 + 1 - 6) = 12
+        assert(acc.v == 12)
+    }
+    with (Columns<Num> = runtime) {
+        let acc = FibAir::eval<Num>()
+        assert(acc.v == 12)
+    }
+    let xs: [u256; 2] = [9, 8]
+    assert(first<Two>(xs) == 9)
+}
+
+trait Width {
+    const W: u256
+}
+
+struct Two {}
+
+impl Width for Two {
+    const W: u256 = 2
+}
+
+fn first<A: Width>(_ xs: [u256; A::W]) -> u256 {
+    xs[0]
+}

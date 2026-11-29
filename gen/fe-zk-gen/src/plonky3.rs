@@ -341,6 +341,8 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     if let Some(m) = o.min_bits {
         l(w, &format!("static_assert(CONJECTURED_BITS >= {m})"));
     }
+    l(w, "/// The verifier supports one quotient chunk.");
+    l(w, &format!("static_assert({air_ty}::QUOTIENT_CHUNKS_COUNT == 1)"));
     l(w, "");
     l(w, "/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see");
     l(w, "/// `docs/DESIGN.md`).");

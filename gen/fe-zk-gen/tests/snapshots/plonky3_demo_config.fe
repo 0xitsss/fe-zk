@@ -28,6 +28,8 @@ pub const FIXED_PROOF_WORDS: usize = 126
 pub const MAX_PROOF_WORDS: usize = 222
 /// Plonky3 `FriParameters::conjectured_soundness_bits` of this configuration.
 pub const CONJECTURED_BITS: u256 = 11
+/// The verifier supports one quotient chunk.
+static_assert(FibonacciAir::QUOTIENT_CHUNKS_COUNT == 1)
 
 /// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see
 /// `docs/DESIGN.md`).

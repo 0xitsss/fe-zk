@@ -857,7 +857,7 @@ fn eip4844_point_evaluation() uses (call: Call, ctx: Ctx) {
 
 What is supported: **one family**. A Plonky3 0.8.0 `p3-uni-stark` proof of any AIR that implements the `Air` trait
 (`verify<A: Air>`; shipped: the **Fibonacci AIR** with 2 columns and public values `(a, b, x)`, and a 6-column
-multiplication AIR; constraint degree at most 2), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
+multiplication AIR; `QUOTIENT_CHUNKS_COUNT == 1`), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
 the Keccak `SerializingChallenger32`. The verifier logic is written once; what varies is a small
 configuration module (`FriParams`: trace width, trace height, blowup, final polynomial, number of queries, proof-of-work bits). Another AIR
 needs one `impl Air` (see `docs/DESIGN.md`, "Adding an AIR"), not new verifier code. The shipped secure configuration (2^10 rows, blowup 16, 20 queries, 20
@@ -954,25 +954,36 @@ cargo run --release --locked -- mul --air mul --log-trace 8 --log-blowup 4 --log
 **2. Write the same constraints in Fe**, in the same assertion order (`src/verifier/fri/air_mul.fe`):
 
 ```fe
+pub const fn mul_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    var acc = E::zero()
+    var i: usize = 0
+    while i < 2 {
+        let s = 3 * i
+        let a = ctx.local(s)
+        acc = ctx.assert_all(acc, a.mul(ctx.local(s + 1)).sub(ctx.local(s + 2)))
+        acc = ctx.assert_transition(acc, a.add(E::one()).sub(ctx.next(s)))
+        i += 1
+    }
+    ctx.assert_first(acc, ctx.local(0).sub(ctx.public_value(0)))
+}
+
 impl Air for MulAir {
     const WIDTH: u256 = 6
+    const WIDTH_LEN: usize = 6
     const NUM_PUBLIC: u256 = 1
-    const MAX_DEGREE: u256 = 2
+    const PUBLIC_LEN: usize = 1
+    const MAX_DEGREE: u256 = mul_degree()
+    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
-    fn eval(_ ctx: AirCtx) -> E {
-        var acc = E::zero()
-        var i: usize = 0
-        while i < 2 {
-            let s = 3 * i
-            let a = ctx.local[s]
-            acc = ctx.assert_all(acc, a.mul(ctx.local[s + 1]).sub(ctx.local[s + 2]))
-            acc = ctx.assert_transition(acc, a.add(E::one()).sub(ctx.next[s]))
-            i += 1
-        }
-        ctx.assert_first(acc, ctx.local[0].sub(ctx.public_value(0)))
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        mul_eval()
     }
 }
 ```
+
+`mul_degree` is `mul_eval` under `with (Columns<Sym> = SymColumns {})`. That is Plonky3's `degree_multiple`, including
+the selector, so `MAX_DEGREE` is not a literal. `QUOTIENT_CHUNKS_COUNT` is `quotient_chunks_count(MAX_DEGREE)`. `verify` runs the same `eval` on the opened rows. `WIDTH_LEN` and
+`PUBLIC_LEN` equal `WIDTH` and `NUM_PUBLIC`; an array length has to be a `usize`.
 
 | Rust `AirBuilder` | Fe `AirCtx` |
 |---|---|
@@ -981,6 +992,7 @@ impl Air for MulAir {
 | `builder.when_first_row()` / `when_last_row()` | `ctx.assert_first` / `ctx.assert_last` |
 | `local[i]`, `next[i]` | `ctx.local[i]`, `ctx.next[i]` |
 | `builder.public_values()[i]` | `ctx.public_value(i)` |
+| same columns inside `const fn eval` | `ctx.local(i)`, `ctx.next(i)`, `ctx.public_value(i)` |
 
 The order matters: each assertion folds as `acc * alpha + selector * constraint`, as in Plonky3, so a reordered
 constraint gives a different value at `zeta` and the proof is rejected.
@@ -999,7 +1011,7 @@ table of `emit_fe.py`). A new AIR adds one line to each: module, type name and c
 commitments, final polynomial, public values, proof of work, width and non-canonical words are rejected; changing
 any transcript input changes the challenges.
 
-Not supported yet: constraint degree above 2 (`verify` rejects `MAX_DEGREE > 2`), preprocessed and permutation
+Not supported yet: constraint degree above 2 (each contract `static_assert`s `QUOTIENT_CHUNKS_COUNT == 1`; `verify` still rejects `QUOTIENT_CHUNKS_COUNT != 1`), preprocessed and permutation
 traces, zero-knowledge mode, fields other than KoalaBear.
 
 ## 5. Using the library directly
