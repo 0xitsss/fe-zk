@@ -2,33 +2,53 @@
 //! `(a, b, x)`.
 //!
 //! Constraints, in Plonky3's assertion order:
-//! 1. first row:  `left  = a`
-//! 2. first row:  `right = b`
-//! 3. transition: `local.right = next.left`
-//! 4. transition: `local.left + local.right = next.right`
-//! 5. last row:   `local.right = x`
-use ingot::field::ext::KoalaBearExt4
-use ingot::verifier::fri::air::{Air, AirCtx}
-
-type E = KoalaBearExt4
+//! 1. first row:  `left  = a`            degree 2
+//! 2. first row:  `right = b`            degree 2
+//! 3. transition: `local.right = next.left`            degree 1
+//! 4. transition: `local.left + local.right = next.right`  degree 1
+//! 5. last row:   `local.right = x`      degree 2
+//!
+//! `MAX_DEGREE` is that vector's maximum, computed by running `eval` symbolically.
+use ingot::field::ext::Expr
+use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns, quotient_chunks_count}
 
 pub struct FibonacciAir {}
 
+pub const fn fib_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    let l0 = ctx.local(0)
+    let l1 = ctx.local(1)
+    let n0 = ctx.next(0)
+    let n1 = ctx.next(1)
+    var acc = E::zero()
+    acc = ctx.assert_first(acc, l0.sub(ctx.public_value(0)))
+    acc = ctx.assert_first(acc, l1.sub(ctx.public_value(1)))
+    acc = ctx.assert_transition(acc, l1.sub(n0))
+    acc = ctx.assert_transition(acc, l0.add(l1).sub(n1))
+    ctx.assert_last(acc, l1.sub(ctx.public_value(2)))
+}
+
+const fn fib_degree() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        fib_eval<Sym>().degree()
+    }
+}
+
+/// The symbolic accumulator: degree 2, packed degrees `[2, 2, 1, 1, 2]`.
+pub const fn fib_symbolic() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        fib_eval<Sym>()
+    }
+}
+
 impl Air for FibonacciAir {
     const WIDTH: u256 = 2
+    const WIDTH_LEN: usize = 2
     const NUM_PUBLIC: u256 = 3
-    const MAX_DEGREE: u256 = 2
+    const PUBLIC_LEN: usize = 3
+    const MAX_DEGREE: u256 = fib_degree()
+    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
-    fn eval(_ ctx: AirCtx) -> E {
-        let l0 = ctx.local[0]
-        let l1 = ctx.local[1]
-        let n0 = ctx.next[0]
-        let n1 = ctx.next[1]
-        var acc = E::zero()
-        acc = ctx.assert_first(acc, l0.sub(ctx.public_value(0)))
-        acc = ctx.assert_first(acc, l1.sub(ctx.public_value(1)))
-        acc = ctx.assert_transition(acc, l1.sub(n0))
-        acc = ctx.assert_transition(acc, l0.add(l1).sub(n1))
-        ctx.assert_last(acc, l1.sub(ctx.public_value(2)))
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        fib_eval()
     }
 }

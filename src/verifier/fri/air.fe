@@ -1,88 +1,321 @@
-//! The `Air` trait: what the FRI/STARK verifier needs to know about a Plonky3 AIR, and the
-//! constraint-folding context it evaluates the AIR in.
+//! The `Air` trait: what the FRI/STARK verifier needs to know about a Plonky3 AIR, and the two
+//! contexts `Air::eval` runs in.
 //!
-//! `verify<A: Air>` (and `check_air<A: Air>`) in `fri.fe` is generic over the AIR. Fe
-//! monomorphises generics, so `A::WIDTH`, `A::NUM_PUBLIC` and `A::eval` are resolved at
-//! compile time for each AIR: there is no dispatch table, no function pointer and no per-call
-//! cost for the abstraction (`docs/GAS.md`: the Fibonacci verifier costs the same as before the
-//! trait existed).
+//! `eval` is one `const fn`. Fe monomorphises it, so there is no dispatch.
 //!
-//! `eval` mirrors Plonky3's `Air::eval` with the folder of `p3_uni_stark::verify_constraints`
-//! (`VerifierConstraintFolder`): constraints are asserted in the order the AIR lists them and
-//! folded as `acc = acc * alpha + selector * constraint`, with the selector `is_first_row`,
-//! `is_last_row`, `is_transition` or 1 ("all rows"). The context methods `assert_all`,
-//! `assert_first`, `assert_last` and `assert_transition` do exactly that, so a Fe AIR is a
-//! line-by-line transcription of the Rust one:
+//! - **Symbolic.** `with (Columns<Sym> = SymColumns {})` runs at compile time. `Sym` tracks
+//!   Plonky3 0.8 `degree_multiple` (`sym_add` / `sym_sub` / `sym_neg` / `sym_mul` in
+//!   `p3-air` 0.8.0): constants fold, `0` annihilates, `1` is the identity, `x - x` does not
+//!   cancel. `is_first` and `is_last` have degree 1; `is_transition`, public values and the
+//!   folding challenge have degree 0 and are not constants. The resulting degree is
+//!   `A::MAX_DEGREE`. The accumulator also packs each constraint's degree (8 bits, 32
+//!   constraints) so a test can see that a transition constraint stayed at degree 1.
+//! - **Verifier.** `with (Columns<E> = VerifierColumns { .. })` runs at runtime and folds
+//!   `acc * alpha + selector * constraint` over `KoalaBearExt4`, which is what `check_air` divides
+//!   by `Z_H(zeta)`.
 //!
-//! ```ignore
-//! // Rust: builder.when_transition().assert_eq(local.right, next.left)
-//! acc = ctx.assert_transition(acc, local[1].sub(next[0]))
-//! ```
-//!
-//! Scope: base-field trace (width `WIDTH` columns, no preprocessed or permutation trace, no
-//! zero-knowledge randomisation), one quotient chunk, which holds for constraints of degree at
-//! most 2 including the selector (`MAX_DEGREE`). Higher-degree AIRs need several quotient chunks
-//! (recomposition with the chunk-domain vanishing polynomials), which is not implemented:
-//! `verify` rejects an AIR with `MAX_DEGREE > 2` instead of mis-verifying it.
-use core::ptr::MemArray
-use ingot::field::ext::KoalaBearExt4
+//! Scope: base-field trace (no preprocessed, periodic or permutation columns). One quotient chunk
+//! (`QUOTIENT_CHUNKS_COUNT == 1`, a degree of at most 2). `verify` rejects any other chunk count
+//! instead of mis-verifying it. `MemArray` cannot be indexed from a `const fn`, so the verifier copies the
+//! opened rows into fixed arrays of length `A::WIDTH` and `A::NUM_PUBLIC` first.
+use std::evm::crypto::{addmod, mulmod}
+use ingot::field::ext::{Expr, KoalaBearExt4}
 
 type E = KoalaBearExt4
 
-/// Everything `Air::eval` may read, all at the out-of-domain point `zeta`.
-pub struct AirCtx {
-    /// The `WIDTH` trace columns of the local row, evaluated at `zeta`.
-    pub local: MemArray<E>,
-    /// The same columns of the next row (evaluated at `zeta * g`).
-    pub next: MemArray<E>,
-    /// The `NUM_PUBLIC` public values as extension elements (canonical base-field values,
-    /// range-checked by the verifier before this context is built).
-    pub public: MemArray<E>,
-    /// The constraint-folding challenge.
+/// KoalaBear modulus. Symbolic constants fold in this field, matching `p3-koala-bear`.
+const P: u256 = 0x7f000001
+
+/// A symbolic value: either a field constant, or a polynomial of `degree_multiple` `deg`.
+///
+/// `n` and `packed` are accumulator metadata. Algebra on constraint expressions clears them;
+/// `assert_*` records the degree of each asserted constraint in `packed`, 8 bits at a time,
+/// oldest constraint in the low bits. At most 32 constraints are packed. `deg` is always the
+/// full degree, including when the vector is full.
+pub struct Sym { is_const: bool, value: u256, deg: u256, n: u256, packed: u256 }
+
+impl Copy for Sym {}
+
+const fn sym_new(_ is_const: bool, _ value: u256, _ deg: u256) -> Sym {
+    Sym { is_const, value, deg, n: 0, packed: 0 }
+}
+
+const fn max_deg(_ a: u256, _ b: u256) -> u256 {
+    if a > b { a } else { b }
+}
+
+impl Sym {
+    /// A field constant. `v` is reduced into KoalaBear.
+    pub const fn constant(_ v: u256) -> Sym {
+        sym_new(true, v % P, 0)
+    }
+
+    /// A non-constant of the given degree. Trace columns are degree 1. Public values,
+    /// `alpha` and `is_transition` are degree 0.
+    pub const fn symbolic(_ deg: u256) -> Sym {
+        sym_new(false, 0, deg)
+    }
+
+    /// True when this value folded to a field constant. Public values, `alpha` and
+    /// `is_transition` are degree 0 and not constants, so they do not annihilate a product.
+    pub const fn is_constant(self) -> bool {
+        self.is_const
+    }
+
+    /// How many constraint degrees were packed into this accumulator.
+    pub const fn constraint_count(self) -> u256 {
+        self.n
+    }
+
+    /// Degree of packed constraint `i`, or 0 when `i` was not recorded.
+    pub const fn constraint_degree(self, _ i: u256) -> u256 {
+        if i >= self.n || i >= 32 {
+            return 0
+        }
+        (self.packed >> (i * 8)) & 0xff
+    }
+}
+
+impl Expr for Sym {
+    const fn zero() -> Self {
+        sym_new(true, 0, 0)
+    }
+
+    const fn one() -> Self {
+        sym_new(true, 1, 0)
+    }
+
+    const fn add(self, _ o: Self) -> Self {
+        if self.is_const && o.is_const {
+            return sym_new(true, addmod(self.value, o.value, P), 0)
+        }
+        if self.is_const && self.value == 0 {
+            return o
+        }
+        if o.is_const && o.value == 0 {
+            return self
+        }
+        sym_new(false, 0, max_deg(self.deg, o.deg))
+    }
+
+    const fn sub(self, _ o: Self) -> Self {
+        if self.is_const && o.is_const {
+            let neg_b = if o.value == 0 { 0 } else { P - o.value }
+            return sym_new(true, addmod(self.value, neg_b, P), 0)
+        }
+        if self.is_const && self.value == 0 {
+            return o.neg()
+        }
+        if o.is_const && o.value == 0 {
+            return self
+        }
+        sym_new(false, 0, max_deg(self.deg, o.deg))
+    }
+
+    const fn neg(self) -> Self {
+        if !self.is_const {
+            return sym_new(false, 0, self.deg)
+        }
+        if self.value == 0 {
+            return self
+        }
+        sym_new(true, P - self.value, 0)
+    }
+
+    const fn mul(self, _ o: Self) -> Self {
+        if self.is_const && o.is_const {
+            return sym_new(true, mulmod(self.value, o.value, P), 0)
+        }
+        if (self.is_const && self.value == 0) || (o.is_const && o.value == 0) {
+            return Sym::zero()
+        }
+        if self.is_const && self.value == 1 {
+            return o
+        }
+        if o.is_const && o.value == 1 {
+            return self
+        }
+        sym_new(false, 0, self.deg + o.deg)
+    }
+
+    const fn degree(self) -> u256 {
+        self.deg
+    }
+}
+
+/// Append one constraint degree to the accumulator. The algebraic degree is the one `folded`
+/// already computed; `prev` supplies the degrees recorded so far.
+const fn record(_ folded: Sym, _ prev: Sym, _ term_deg: u256) -> Sym {
+    var packed = prev.packed
+    let n = prev.n
+    if n < 32 {
+        packed = packed | ((term_deg & 0xff) << (n * 8))
+    }
+    Sym { is_const: folded.is_const, value: folded.value, deg: folded.deg, n: n + 1, packed }
+}
+
+/// What `Air::eval` may read, supplied as an effect so the same const function has two
+/// implementations.
+pub trait Columns<E: Expr> {
+    const fn local(self, _ i: usize) -> E
+    const fn next(self, _ i: usize) -> E
+    const fn public_value(self, _ i: usize) -> E
+    const fn alpha(self) -> E
+    const fn is_first(self) -> E
+    const fn is_last(self) -> E
+    const fn is_transition(self) -> E
+    const fn assert_all(self, _ acc: E, _ c: E) -> E
+    const fn assert_first(self, _ acc: E, _ c: E) -> E
+    const fn assert_last(self, _ acc: E, _ c: E) -> E
+    const fn assert_transition(self, _ acc: E, _ c: E) -> E
+}
+
+/// Compile-time provider. Every column is a degree-1 trace polynomial; selectors follow
+/// `BaseLeaf::degree_multiple` in p3-air 0.8.0.
+pub struct SymColumns {}
+
+impl Copy for SymColumns {}
+
+const fn fold_sym(_ acc: Sym, _ alpha: Sym, _ term: Sym) -> Sym {
+    let folded = acc.mul(alpha).add(term)
+    record(folded, acc, term.degree())
+}
+
+impl Columns<Sym> for SymColumns {
+    const fn local(self, _ i: usize) -> Sym {
+        Sym::symbolic(1)
+    }
+
+    const fn next(self, _ i: usize) -> Sym {
+        Sym::symbolic(1)
+    }
+
+    const fn public_value(self, _ i: usize) -> Sym {
+        Sym::symbolic(0)
+    }
+
+    const fn alpha(self) -> Sym {
+        Sym::symbolic(0)
+    }
+
+    const fn is_first(self) -> Sym {
+        Sym::symbolic(1)
+    }
+
+    const fn is_last(self) -> Sym {
+        Sym::symbolic(1)
+    }
+
+    const fn is_transition(self) -> Sym {
+        Sym::symbolic(0)
+    }
+
+    const fn assert_all(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), c)
+    }
+
+    const fn assert_first(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), self.is_first().mul(c))
+    }
+
+    const fn assert_last(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), self.is_last().mul(c))
+    }
+
+    const fn assert_transition(self, _ acc: Sym, _ c: Sym) -> Sym {
+        fold_sym(acc, self.alpha(), self.is_transition().mul(c))
+    }
+}
+
+/// `1 << log2_ceil(max(degree, 2) - 1)`: the quotient chunk count of p3-uni-stark 0.8.0
+/// `get_log_quotient_degree_extension` with `is_zk = 0`. Degree 0, 1 and 2 give 1 chunk;
+/// degree 3 gives 2; degree 4 and 5 give 4.
+pub const fn quotient_chunks_count(_ degree: u256) -> u256 {
+    let n = max_deg(degree, 2) - 1
+    var p: u256 = 1
+    while p < n {
+        p = p + p
+    }
+    p
+}
+
+/// A Plonky3 AIR over KoalaBear. `MAX_DEGREE` is the degree of `eval` in the symbolic context.
+pub trait Air {
+    /// Number of trace columns.
+    const WIDTH: u256
+    /// `WIDTH` as a `usize`, the type of an array length. Equal to `WIDTH`.
+    const WIDTH_LEN: usize
+    /// Number of public values (fixed by the AIR: safety rule 4).
+    const NUM_PUBLIC: u256
+    /// `NUM_PUBLIC` as a `usize`. Equal to `NUM_PUBLIC`.
+    const PUBLIC_LEN: usize
+    /// Maximum constraint degree including the selector (`get_max_constraint_degree` with no
+    /// periodic columns). Derived by running `eval` on `Sym`.
+    const MAX_DEGREE: u256
+    /// `quotient_chunks_count(MAX_DEGREE)`. One chunk is what `verify` accepts.
+    const QUOTIENT_CHUNKS_COUNT: u256
+
+    /// Folded constraints, starting from `acc = 0`, in Plonky3's assertion order.
+    /// The verifier checks `eval / Z_H(zeta) == quotient(zeta)`.
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>)
+}
+
+/// Runtime provider. The opened rows are fixed-length arrays: a `const fn` cannot index a
+/// `MemArray`. `W` is `A::WIDTH_LEN` and `NP` is `A::PUBLIC_LEN`.
+pub struct VerifierColumns<const W: usize, const NP: usize> {
+    pub local: [E; W],
+    pub next: [E; W],
+    pub public: [E; NP],
     pub alpha: E,
     pub is_first: E,
     pub is_last: E,
     pub is_transition: E,
 }
 
-impl AirCtx {
-    /// Public value `i` as an extension element.
-    pub fn public_value(self, _ i: usize) -> E {
+impl<const W: usize, const NP: usize> Copy for VerifierColumns<W, NP> {}
+
+impl<const W: usize, const NP: usize> Columns<E> for VerifierColumns<W, NP> {
+    const fn local(self, _ i: usize) -> E {
+        self.local[i]
+    }
+
+    const fn next(self, _ i: usize) -> E {
+        self.next[i]
+    }
+
+    const fn public_value(self, _ i: usize) -> E {
         self.public[i]
     }
 
-    /// `builder.assert_zero(c)`: the constraint holds on every row.
-    pub fn assert_all(self, _ acc: E, _ c: E) -> E {
-        acc.mul(self.alpha).add(c)
+    const fn alpha(self) -> E {
+        self.alpha
     }
 
-    /// `builder.when_first_row().assert_zero(c)`.
-    pub fn assert_first(self, _ acc: E, _ c: E) -> E {
-        acc.mul(self.alpha).add(self.is_first.mul(c))
+    const fn is_first(self) -> E {
+        self.is_first
     }
 
-    /// `builder.when_last_row().assert_zero(c)`.
-    pub fn assert_last(self, _ acc: E, _ c: E) -> E {
-        acc.mul(self.alpha).add(self.is_last.mul(c))
+    const fn is_last(self) -> E {
+        self.is_last
     }
 
-    /// `builder.when_transition().assert_zero(c)`: every row but the last.
-    pub fn assert_transition(self, _ acc: E, _ c: E) -> E {
-        acc.mul(self.alpha).add(self.is_transition.mul(c))
+    const fn is_transition(self) -> E {
+        self.is_transition
     }
-}
 
-/// A Plonky3 AIR over KoalaBear with the degree-4 extension as challenge field.
-pub trait Air {
-    /// Number of trace columns.
-    const WIDTH: u256
-    /// Number of public values (fixed by the AIR: safety rule 4).
-    const NUM_PUBLIC: u256
-    /// Maximum constraint degree including the selector polynomial (Plonky3's
-    /// `get_max_constraint_degree`); at most 2 is supported.
-    const MAX_DEGREE: u256
+    const fn assert_all(self, _ acc: E, _ c: E) -> E {
+        acc.mul(self.alpha()).add(c)
+    }
 
-    /// The folded constraint polynomial at `zeta`, starting from `acc = 0`, in Plonky3's
-    /// assertion order. The verifier checks `eval / Z_H(zeta) == quotient(zeta)`.
-    fn eval(_ ctx: AirCtx) -> E
+    const fn assert_first(self, _ acc: E, _ c: E) -> E {
+        acc.mul(self.alpha()).add(self.is_first().mul(c))
+    }
+
+    const fn assert_last(self, _ acc: E, _ c: E) -> E {
+        acc.mul(self.alpha()).add(self.is_last().mul(c))
+    }
+
+    const fn assert_transition(self, _ acc: E, _ c: E) -> E {
+        acc.mul(self.alpha()).add(self.is_transition().mul(c))
+    }
 }

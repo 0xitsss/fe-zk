@@ -73,7 +73,7 @@ use core::ptr::{MemArray, offset_bytes}
 use std::evm::crypto::{keccak_words, mulmod}
 use ingot::field::{Field, KoalaBear}
 use ingot::field::ext::KoalaBearExt4
-use ingot::verifier::fri::air::{Air, AirCtx}
+use ingot::verifier::fri::air::{Air, Columns, VerifierColumns}
 use ingot::verifier::fri::challenger::Challenger
 use ingot::verifier::fri::merkle::{RowHasher, load, verify_pruned}
 
@@ -1036,6 +1036,30 @@ pub fn check_queries(_ c: FriParams, _ p: MemArray<u256>, _ ch: Challenges) -> b
 // AIR constraints at the out-of-domain point
 // ---------------------------------------------------------------------------------------
 
+/// Copy `A::WIDTH` extension elements starting at word `off` into a fixed array. `const fn`
+/// eval cannot index the proof `MemArray`.
+fn load_ext<const N: usize>(_ p: MemArray<u256>, _ off: u256) -> [E; N] {
+    var row: [E; N] = [E::zero(); N]
+    var i: usize = 0
+    while i < N {
+        row[i] = extw(p, off + 4 * (i as u256))
+        i += 1
+    }
+    row
+}
+
+/// The `A::NUM_PUBLIC` public values as extension elements. Each word was range-checked
+/// before this.
+fn load_public<const N: usize>(_ public: MemArray<u256>) -> [E; N] {
+    var row: [E; N] = [E::zero(); N]
+    var i: usize = 0
+    while i < N {
+        row[i] = E::from_base(kb(at(public, i as u256)))
+        i += 1
+    }
+    row
+}
+
 /// `p3_uni_stark::verify_constraints` + `recompose_quotient_from_chunks` for the AIR `A`:
 /// `A::eval(..) / Z_H(zeta) == quotient(zeta)`, where `A::eval` folds the constraints with
 /// `alpha` in Plonky3's assertion order (`fri/air.fe`). The AIR sees the claimed trace rows at
@@ -1084,36 +1108,29 @@ pub fn check_air<A: Air>(
     let is_last = z_h.mul(inv_last)
     let is_transition = zeta.sub(h_inv_ext)
 
-    // the claimed trace rows at zeta (local) and zeta * g (next), `A::WIDTH` columns each
-    let w = c.width
-    var local = unsafe {
-        MemArray<E>::new_uninit(w as usize)
+    // the claimed trace rows at zeta (local) and zeta * g (next). A const fn cannot index a
+    // MemArray, so the rows are copied into arrays of length A::WIDTH before eval.
+    let local = load_ext<A::WIDTH_LEN>(p, off_trace_local())
+    let next = load_ext<A::WIDTH_LEN>(p, off_trace_next(c))
+    let pubs = load_public<A::PUBLIC_LEN>(public)
+    let acc = with (
+        Columns<E> = VerifierColumns<A::WIDTH_LEN, A::PUBLIC_LEN> {
+            local,
+            next,
+            public: pubs,
+            alpha: ch.alpha,
+            is_first,
+            is_last,
+            is_transition,
+        },
+    ) {
+        A::eval<E>()
     }
-    var next = unsafe {
-        MemArray<E>::new_uninit(w as usize)
-    }
-    var i: u256 = 0
-    while i < w {
-        local[i as usize] = extw(p, off_trace_local() + 4 * i)
-        next[i as usize] = extw(p, off_trace_next(c) + 4 * i)
-        i += 1
-    }
-    var pubs = unsafe {
-        MemArray<E>::new_uninit(public.len())
-    }
-    i = 0
-    while i < (public.len() as u256) {
-        pubs[i as usize] = E::from_base(kb(at(public, i)))
-        i += 1
-    }
-    let acc = A::eval(
-        AirCtx { local, next, public: pubs, alpha: ch.alpha, is_first, is_last, is_transition },
-    )
 
     // quotient(zeta) = sum_i x^i * chunk_i  (the chunk is the basis decomposition: chunk_i
     // is the coefficient of x^i, a base-field-times-basis element)
     var quotient = E::zero()
-    i = 0
+    var i: u256 = 0
     while i < 4 {
         let basis = E::new(
             if i == 0 {
@@ -1160,10 +1177,9 @@ pub fn public_values<const N: usize>(_ a: [u256; N]) -> MemArray<u256> {
     m
 }
 
-/// The configuration matches the AIR: trace width, supported constraint degree (one quotient
-/// chunk).
+/// The configuration matches the AIR: trace width and `QUOTIENT_CHUNKS_COUNT == 1` (degree at least 1).
 pub fn air_matches<A: Air>(_ c: FriParams) -> bool {
-    c.width == A::WIDTH && A::MAX_DEGREE <= 2 && A::MAX_DEGREE >= 1
+    c.width == A::WIDTH && A::QUOTIENT_CHUNKS_COUNT == 1 && A::MAX_DEGREE >= 1
 }
 
 /// Verify a STARK proof of the AIR `A` for configuration `c`. `public` are the `A::NUM_PUBLIC`
