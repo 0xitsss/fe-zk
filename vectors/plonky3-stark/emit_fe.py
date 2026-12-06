@@ -10,7 +10,7 @@ Usage: emit_fe.py <dir> <fixture .fe> <config .fe> <name> [--vectors] [--min-bit
                 `MAX_PROOF_WORDS`, `verify`.
                 With --min-bits N it also asserts at compile time that the conjectured soundness
                 (Plonky3's `log_blowup * num_queries + query_pow_bits`) is at least N.
-                The module always `static_assert`s one quotient chunk.
+                The module always `static_assert`s `air_checked` (widths, public count, one chunk).
 
 Only data is converted; no value is computed here except the proof length, which is asserted
 against the length of the emitted word list.
@@ -193,6 +193,7 @@ def main():
     w("use ingot::verifier::fri::FriParams")
     w("use ingot::verifier::fri::verify as verify_with")
     w("use ingot::verifier::fri::public_values")
+    w("use ingot::verifier::fri::air_checked")
     w(f"use ingot::verifier::fri::{air_mod}::{air_ty}")
     w("")
     w("pub const PARAMS: FriParams = FriParams {")
@@ -216,8 +217,8 @@ def main():
     w(f"pub const CONJECTURED_BITS: u256 = {conj}")
     if min_bits is not None:
         w(f"static_assert(CONJECTURED_BITS >= {min_bits})")
-    w("/// The verifier supports one quotient chunk.")
-    w(f"static_assert({air_ty}::QUOTIENT_CHUNKS_COUNT == 1)")
+    w("/// Width, public count and one quotient chunk, computed from `eval`.")
+    w(f"static_assert(air_checked<{air_ty}>())")
     w("")
     w("/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see")
     w("/// `docs/DESIGN.md`).")

@@ -3,15 +3,8 @@
 //! columns). A selector's degree is included: `assert_first` multiplies by `is_first`.
 //! `static_assert` runs the symbolic context at compile time, so a drift fails the build.
 use ingot::field::ext::{Expr, KoalaBearExt4}
-use ingot::verifier::fri::{FriParams, air_matches}
-use ingot::verifier::fri::air::{
-    Air,
-    Columns,
-    Sym,
-    SymColumns,
-    VerifierColumns,
-    quotient_chunks_count,
-}
+use ingot::verifier::fri::{FriParams, air_checked, air_matches}
+use ingot::verifier::fri::air::{Air, Columns, Degree, Sym, SymColumns, VerifierColumns}
 use ingot::verifier::fri::air_fib::{FibonacciAir, fib_symbolic}
 use ingot::verifier::fri::air_mul::{MulAir, mul_symbolic}
 
@@ -343,7 +336,7 @@ static_assert(d_first_times_1() == 1)
 static_assert(d_neg5() == 0)
 static_assert(Sym::constant(5).neg().is_constant())
 
-// --- one constraint: the degree is MAX_DEGREE --------------------------------
+// --- one constraint: the degree of the symbolic accumulator -------------------
 
 const fn assert_all_local() -> Sym uses (ctx: Columns<Sym>) {
     ctx.assert_all(Sym::zero(), ctx.local(0))
@@ -489,8 +482,7 @@ static_assert(at(fib(), 1) == 2)
 static_assert(at(fib(), 2) == 1)
 static_assert(at(fib(), 3) == 1)
 static_assert(at(fib(), 4) == 2)
-static_assert(FibonacciAir::MAX_DEGREE == 2)
-static_assert(FibonacciAir::QUOTIENT_CHUNKS_COUNT == 1)
+static_assert(air_checked<FibonacciAir>())
 static_assert((FibonacciAir::WIDTH_LEN as u256) == FibonacciAir::WIDTH)
 static_assert((FibonacciAir::PUBLIC_LEN as u256) == FibonacciAir::NUM_PUBLIC)
 static_assert((MulAir::WIDTH_LEN as u256) == MulAir::WIDTH)
@@ -503,8 +495,7 @@ static_assert(at(mul(), 1) == 1)
 static_assert(at(mul(), 2) == 2)
 static_assert(at(mul(), 3) == 1)
 static_assert(at(mul(), 4) == 2)
-static_assert(MulAir::MAX_DEGREE == 2)
-static_assert(MulAir::QUOTIENT_CHUNKS_COUNT == 1)
+static_assert(air_checked<MulAir>())
 
 /// Cubic constraint plus a linear transition. `air_matches` rejects degree 3.
 struct CubicAir {}
@@ -521,17 +512,11 @@ const fn cubic_symbolic() -> Sym {
     }
 }
 
-const fn cubic_degree() -> u256 {
-    cubic_symbolic().degree()
-}
-
 impl Air for CubicAir {
     const WIDTH: u256 = 1
     const WIDTH_LEN: usize = 1
     const NUM_PUBLIC: u256 = 0
     const PUBLIC_LEN: usize = 0
-    const MAX_DEGREE: u256 = cubic_degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         cubic_eval()
@@ -556,8 +541,6 @@ impl Air for TransitionAir {
     const WIDTH_LEN: usize = 1
     const NUM_PUBLIC: u256 = 0
     const PUBLIC_LEN: usize = 0
-    const MAX_DEGREE: u256 = transition_symbolic().degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         transition_eval()
@@ -583,8 +566,6 @@ impl Air for EmptyAir {
     const WIDTH_LEN: usize = 1
     const NUM_PUBLIC: u256 = 0
     const PUBLIC_LEN: usize = 0
-    const MAX_DEGREE: u256 = empty_symbolic().degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         empty_eval()
@@ -595,19 +576,14 @@ static_assert(cubic_symbolic().degree() == 3)
 static_assert(cubic_symbolic().constraint_count() == 2)
 static_assert(at(cubic_symbolic(), 0) == 3)
 static_assert(at(cubic_symbolic(), 1) == 1)
-static_assert(CubicAir::MAX_DEGREE == 3)
-static_assert(CubicAir::QUOTIENT_CHUNKS_COUNT == 2)
-static_assert(CubicAir::QUOTIENT_CHUNKS_COUNT != 1)
 
 static_assert(transition_symbolic().degree() == 1)
 static_assert(at(transition_symbolic(), 0) == 1)
-static_assert(TransitionAir::MAX_DEGREE == 1)
-static_assert(TransitionAir::QUOTIENT_CHUNKS_COUNT == 1)
+static_assert(air_checked<TransitionAir>())
 
 static_assert(empty_symbolic().degree() == 0)
 static_assert(empty_symbolic().constraint_count() == 0)
-static_assert(EmptyAir::MAX_DEGREE == 0)
-static_assert(EmptyAir::QUOTIENT_CHUNKS_COUNT == 1)
+static_assert(air_checked<EmptyAir>())
 
 fn params(_ width: u256) -> FriParams {
     FriParams {
@@ -631,14 +607,12 @@ fn symbolic_degree_matches_constraint_vector() {
     assert(fib_s.constraint_count() == 5)
     assert(fib_s.constraint_degree(0) == 2)
     assert(fib_s.constraint_degree(2) == 1)
-    assert(FibonacciAir::MAX_DEGREE == 2)
     let mul_s = mul_symbolic()
     assert(mul_s.degree() == 2)
     assert(mul_s.constraint_degree(1) == 1)
-    assert(MulAir::MAX_DEGREE == 2)
-    assert(CubicAir::MAX_DEGREE == 3)
-    assert(TransitionAir::MAX_DEGREE == 1)
-    assert(EmptyAir::MAX_DEGREE == 0)
+    assert(cubic_symbolic().degree() == 3)
+    assert(transition_symbolic().degree() == 1)
+    assert(empty_symbolic().degree() == 0)
     // degree 0 and degree above 2 stay rejected; the symbolic run still happens
     assert(air_matches<FibonacciAir>(params(2)))
     assert(!air_matches<FibonacciAir>(params(1)))

@@ -7,19 +7,21 @@
 //!   Plonky3 0.8 `degree_multiple` (`sym_add` / `sym_sub` / `sym_neg` / `sym_mul` in
 //!   `p3-air` 0.8.0): constants fold, `0` annihilates, `1` is the identity, `x - x` does not
 //!   cancel. `is_first` and `is_last` have degree 1; `is_transition`, public values and the
-//!   folding challenge have degree 0 and are not constants. The resulting degree is
-//!   `A::MAX_DEGREE`. The accumulator also packs each constraint's degree (8 bits, 32
-//!   constraints) so a test can see that a transition constraint stayed at degree 1.
+//!   folding challenge have degree 0 and are not constants. `verify` reads that degree from
+//!   `air_max_degree` in `fri.fe`; an `impl Air` cannot store its own. The accumulator also
+//!   packs each constraint's degree (8 bits, 32 constraints) so a test can see that a
+//!   transition constraint stayed at degree 1.
 //! - **Verifier.** `with (Columns<E> = VerifierColumns { .. })` runs at runtime and folds
 //!   `acc * alpha + selector * constraint` over `KoalaBearExt4`, which is what `check_air` divides
 //!   by `Z_H(zeta)`.
 //!
 //! Scope: base-field trace (no preprocessed, periodic or permutation columns). One quotient chunk
-//! (`QUOTIENT_CHUNKS_COUNT == 1`, a degree of at most 2). `verify` rejects any other chunk count
-//! instead of mis-verifying it. `MemArray` cannot be indexed from a `const fn`, so the verifier copies the
+//! (a degree of at most 2). `verify` rejects any other chunk count instead of mis-verifying it.
+//! `MemArray` cannot be indexed from a `const fn`, so the verifier copies the
 //! opened rows into fixed arrays of length `A::WIDTH` and `A::NUM_PUBLIC` first.
 use std::evm::crypto::{addmod, mulmod}
-use ingot::field::ext::{Expr, KoalaBearExt4}
+use ingot::field::ext::Expr
+use ingot::field::ext::KoalaBearExt4
 
 type E = KoalaBearExt4
 
@@ -137,7 +139,15 @@ impl Expr for Sym {
         }
         sym_new(false, 0, self.deg + o.deg)
     }
+}
 
+/// `degree_multiple` of a symbolic value. Only `Sym` implements this. `Air::eval` is generic
+/// over `Expr`, so a constraint body cannot call `degree`, and a field element has no implementation.
+pub trait Degree {
+    const fn degree(self) -> u256
+}
+
+impl Degree for Sym {
     const fn degree(self) -> u256 {
         self.deg
     }
@@ -154,11 +164,15 @@ const fn record(_ folded: Sym, _ prev: Sym, _ term_deg: u256) -> Sym {
     Sym { is_const: folded.is_const, value: folded.value, deg: folded.deg, n: n + 1, packed }
 }
 
-/// What `Air::eval` may read, supplied as an effect so the same const function has two
-/// implementations.
+/// Column context `ctx` of `Air::eval`. `ctx.local(i)` and `ctx.next(i)` read the current and next row.
+///
+/// Supplied as an effect so the same const function has two implementations.
 pub trait Columns<E: Expr> {
+    /// Current row, column `i`: `ctx.local(i)` (Rust `local[i]`).
     const fn local(self, _ i: usize) -> E
+    /// Next row, column `i`: `ctx.next(i)` (Rust `next[i]`).
     const fn next(self, _ i: usize) -> E
+    /// Public value `i`: `ctx.public_value(i)`.
     const fn public_value(self, _ i: usize) -> E
     const fn alpha(self) -> E
     const fn is_first(self) -> E
@@ -227,19 +241,9 @@ impl Columns<Sym> for SymColumns {
     }
 }
 
-/// `1 << log2_ceil(max(degree, 2) - 1)`: the quotient chunk count of p3-uni-stark 0.8.0
-/// `get_log_quotient_degree_extension` with `is_zk = 0`. Degree 0, 1 and 2 give 1 chunk;
-/// degree 3 gives 2; degree 4 and 5 give 4.
-pub const fn quotient_chunks_count(_ degree: u256) -> u256 {
-    let n = max_deg(degree, 2) - 1
-    var p: u256 = 1
-    while p < n {
-        p = p + p
-    }
-    p
-}
-
-/// A Plonky3 AIR over KoalaBear. `MAX_DEGREE` is the degree of `eval` in the symbolic context.
+/// Trace width is `WIDTH`, the public-value count is `NUM_PUBLIC`, and degree and the quotient chunk count are not constants of this trait.
+///
+/// `fri.fe` computes both from `eval` on `Sym`, and an implementation cannot supply its own.
 pub trait Air {
     /// Number of trace columns.
     const WIDTH: u256
@@ -249,11 +253,6 @@ pub trait Air {
     const NUM_PUBLIC: u256
     /// `NUM_PUBLIC` as a `usize`. Equal to `NUM_PUBLIC`.
     const PUBLIC_LEN: usize
-    /// Maximum constraint degree including the selector (`get_max_constraint_degree` with no
-    /// periodic columns). Derived by running `eval` on `Sym`.
-    const MAX_DEGREE: u256
-    /// `quotient_chunks_count(MAX_DEGREE)`. One chunk is what `verify` accepts.
-    const QUOTIENT_CHUNKS_COUNT: u256
 
     /// Folded constraints, starting from `acc = 0`, in Plonky3's assertion order.
     /// The verifier checks `eval / Z_H(zeta) == quotient(zeta)`.

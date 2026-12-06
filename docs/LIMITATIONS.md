@@ -17,7 +17,7 @@ and the assumptions:
   scheme (`--scheme shplonk|gwc|both`, default shplonk): SHPLONK 22.1 kB, GWC 21.4 kB, both together would be over. The FRI
   contract (`examples/fri_stark`, about 16 kB) fits as well.
 - **FRI/STARK.** Generic over the AIR (`verify<A: Air>`; Fibonacci and a 6-column multiplication AIR are proved by Plonky3 and
-  verified), `QUOTIENT_CHUNKS_COUNT == 1` (degree at most 2), Plonky3 0.8.0 `uni-stark` (pruned Merkle multi-openings and domain-separated transcript; Merkle cap height 0, no zk mode, arity 2 only), KoalaBear with a degree-4 extension, Keccak commitments,
+  verified), one quotient chunk (degree at most 2; `air_checked`), Plonky3 0.8.0 `uni-stark` (pruned Merkle multi-openings and domain-separated transcript; Merkle cap height 0, no zk mode, arity 2 only), KoalaBear with a degree-4 extension, Keccak commitments,
   arity 2. Query count, blowup, PoW bits and trace height are constants of a per-configuration module
   (`src/verifier/fri/config_secure.fe`, emitted from the proof). The secure configuration (2^10 rows, `log_blowup` 4,
   20 queries, 20 query-PoW bits) has 100 bits under Plonky3's conjecture (`log_blowup * queries + pow bits`); our estimate

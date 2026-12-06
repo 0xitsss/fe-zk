@@ -2,7 +2,7 @@
 //!
 //! `verify<A: Air>` takes the AIR as a type parameter (`fri/air.fe`; `fri/air_fib.fe` and
 //! `fri/air_mul.fe` are two real ones). Everything that depends on the AIR is a compile-time
-//! constant of `A` (`A::WIDTH`, `A::NUM_PUBLIC`, `A::MAX_DEGREE`) or the body of `A::eval`, so
+//! constant of `A` (`A::WIDTH`, `A::NUM_PUBLIC`) or the body of `A::eval`, so
 //! each instantiation is plain monomorphised code. How to add an AIR: `docs/DESIGN.md`.
 //!
 //! What is fixed: base field KoalaBear, challenge field `BinomialExtensionField<KoalaBear, 4>`
@@ -73,7 +73,7 @@ use core::ptr::{MemArray, offset_bytes}
 use std::evm::crypto::{keccak_words, mulmod}
 use ingot::field::{Field, KoalaBear}
 use ingot::field::ext::KoalaBearExt4
-use ingot::verifier::fri::air::{Air, Columns, VerifierColumns}
+use ingot::verifier::fri::air::{Air, Columns, Degree, Sym, SymColumns, VerifierColumns}
 use ingot::verifier::fri::challenger::Challenger
 use ingot::verifier::fri::merkle::{RowHasher, load, verify_pruned}
 
@@ -1177,9 +1177,52 @@ pub fn public_values<const N: usize>(_ a: [u256; N]) -> MemArray<u256> {
     m
 }
 
-/// The configuration matches the AIR: trace width and `QUOTIENT_CHUNKS_COUNT == 1` (degree at least 1).
+const fn larger(_ a: u256, _ b: u256) -> u256 {
+    if a > b { a } else { b }
+}
+
+/// `1 << log2_ceil(max(degree, 2) - 1)`: the quotient chunk count of p3-uni-stark 0.8.0
+/// `get_log_quotient_degree_extension` with `is_zk = 0`. Degree 0, 1 and 2 give 1 chunk;
+/// degree 3 gives 2; degree 4 and 5 give 4.
+const fn quotient_chunks_count(_ degree: u256) -> u256 {
+    let n = larger(degree, 2) - 1
+    var p: u256 = 1
+    while p < n {
+        p = p + p
+    }
+    p
+}
+
+/// Degree of `A::eval` on `Sym`, selector included. The only definition; an `impl Air` has
+/// nowhere to write another.
+const fn air_max_degree<A: Air>() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        A::eval<Sym>().degree()
+    }
+}
+
+/// `quotient_chunks_count(air_max_degree<A>())`. The only definition of the chunk count.
+const fn air_quotient_chunks<A: Air>() -> u256 {
+    quotient_chunks_count(air_max_degree<A>())
+}
+
+/// Width, public-value count and quotient chunks agree with `eval`, and there is one chunk.
+///
+/// `static_assert` inside this function cannot name `A::WIDTH` (fe 26.5.0 resolves the
+/// associated const in a value position and not inside `static_assert`). Callers write
+/// `static_assert(air_checked<A>())`, which fails when this returns false.
+///
+/// Degree 0 still returns true here (`quotient_chunks_count(0)` is 1). `air_matches` rejects it.
+pub const fn air_checked<A: Air>() -> bool {
+    (A::WIDTH_LEN as u256) == A::WIDTH
+        && (A::PUBLIC_LEN as u256) == A::NUM_PUBLIC
+        && air_quotient_chunks<A>() == quotient_chunks_count(air_max_degree<A>())
+        && air_quotient_chunks<A>() == 1
+}
+
+/// The configuration matches the AIR: trace width, one quotient chunk, degree at least 1.
 pub fn air_matches<A: Air>(_ c: FriParams) -> bool {
-    c.width == A::WIDTH && A::QUOTIENT_CHUNKS_COUNT == 1 && A::MAX_DEGREE >= 1
+    c.width == A::WIDTH && air_quotient_chunks<A>() == 1 && air_max_degree<A>() >= 1
 }
 
 /// Verify a STARK proof of the AIR `A` for configuration `c`. `public` are the `A::NUM_PUBLIC`

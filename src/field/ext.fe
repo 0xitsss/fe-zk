@@ -203,8 +203,9 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
 }
 
 /// The operations an AIR constraint expression needs. `KoalaBearExt4` evaluates them in the
-/// field; the symbolic degree type in `fri/air.fe` evaluates the same operations as Plonky3's
-/// `degree_multiple`.
+/// field; the symbolic type in `fri/air.fe` evaluates the same operations as Plonky3's
+/// `degree_multiple`. Polynomial degree is not one of these operations: a field element has
+/// none, and `eval` is generic over `Expr`, so a constraint cannot ask an expression for it.
 pub trait Expr: Copy {
     const fn zero() -> Self
     const fn one() -> Self
@@ -212,8 +213,6 @@ pub trait Expr: Copy {
     const fn sub(self, _ o: Self) -> Self
     const fn mul(self, _ o: Self) -> Self
     const fn neg(self) -> Self
-    /// `degree_multiple` of this value. Field elements are not polynomials, so this is 0.
-    const fn degree(self) -> u256
 }
 
 impl<F: Field + Copy, const W: u256> Expr for Ext4<F, W> {
@@ -252,9 +251,5 @@ impl<F: Field + Copy, const W: u256> Expr for Ext4<F, W> {
             return self.mul_lazy(o)
         }
         self.mul_checked(o)
-    }
-
-    const fn degree(self) -> u256 {
-        0
     }
 }

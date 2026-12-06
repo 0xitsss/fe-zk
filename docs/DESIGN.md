@@ -18,6 +18,7 @@ Each probe runs with `fe test <file>`. The `encap` probe is a separate ingot run
 | Gas measurement in tests                                                                            | yes      | `pairing.fe`     | `evm.gas()` before and after `evm.call`, reported via an event and `fe test --show-logs`                                                |
 | Private struct fields across modules                                                                | enforced | `encap/`         | `Fr { v: 100 }` outside the defining module fails: `` `v` is not visible ``                                                             |
 | Generic `const fn` with an effect (`uses` / `with`), two providers, associated const from that call | yes      | `const_air.fe`   | One `eval` runs at compile time and at runtime. A `const fn` cannot index a `MemArray`. An array length's const generic must be `usize` |
+| `static_assert(A::N)` inside a generic function                                                     | no       | `air_checked.fe` | `A::N` is not found there. `static_assert(checked<A>())` works when `checked` returns the comparison as a `bool`                        |
 
 A repeat `[E::zero(); A::WIDTH]` whose length is a `u256` associated const typechecks, then `fe test` on fe 26.5.0 panics in the native backend (`CTFE result type differs from its immutable request`). The verifier sizes those arrays with `WIDTH_LEN` / `PUBLIC_LEN` (`usize`).
 
@@ -317,17 +318,19 @@ pub trait Air {
     const WIDTH_LEN: usize      // WIDTH, as the usize an array length requires
     const NUM_PUBLIC: u256
     const PUBLIC_LEN: usize
-    const MAX_DEGREE: u256      // degree_multiple of eval on Sym, selector included
-    const QUOTIENT_CHUNKS_COUNT: u256 // next_power_of_two(max(MAX_DEGREE, 2) - 1); verify wants 1
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>)
 }
 ```
 
-`eval` is one `const fn`. `with (Columns<Sym> = SymColumns {})` runs it at compile time and that degree is
-`MAX_DEGREE` (`degree_multiple` from p3-air 0.8.0: constants fold, `0` annihilates, `1` is the identity, `x - x` does
-not cancel; `is_transition` has degree 0). `with (Columns<E> = VerifierColumns { .. })` runs the same function at
-runtime and folds `acc * alpha + selector * constraint`. It reads `ctx.local(i)`, `ctx.next(i)` and
-`ctx.public_value(i)`. Steps: (1) write the
+`eval` is one `const fn`. Degree is not a method of `Expr` (`Degree` is implemented only by `Sym`), so a
+constraint cannot call it. `air_max_degree` in `fri.fe` runs `eval` on `Sym` at compile time; that number is
+`degree_multiple` from p3-air 0.8.0 (constants fold, `0` annihilates, `1` is the identity, `x - x` does not
+cancel; `is_transition` has degree 0). `air_quotient_chunks` is `quotient_chunks_count` of that degree. Neither
+function is public, and neither value is an associated const, so an `impl Air` cannot replace them.
+`with (Columns<E> = VerifierColumns { .. })` runs the same `eval` at runtime and folds
+`acc * alpha + selector * constraint`. It reads `ctx.local(i)`, `ctx.next(i)` and
+`ctx.public_value(i)`. A configuration calls `static_assert(air_checked<MyAir>())`: widths and the public
+count match, and the computed chunk count is 1. Steps: (1) write the
 Rust AIR in `vectors/plonky3-stark/src/main.rs` and prove it (`--air`); (2) write the Fe `impl Air`; (3) run
 `fe-zk-gen plonky3 ... --air <name>` (add the module and type to `air_info` in `gen/fe-zk-gen/src/plonky3.rs` and to the `AIRS` table of `emit_fe.py`, its byte-identical twin); (4) run `fri_suite` on the fixture (copy
 `src/tests/fri_mul.fe`). Constraints are the only AIR-specific code: width enters the proof layout, the transcript,
@@ -335,7 +338,7 @@ the Merkle leaf hash and the opening sums through `FriParams.width`, and `verify
 not `A::WIDTH`. Fe monomorphises `verify<A>`, so `A::WIDTH` and `A::eval` are compile-time and there is no dispatch:
 the secure Fibonacci verification costs 1,366,516 gas in the test runner after the generalisation, 1,349,487 before
 (+1.3 %, the loops over columns that replaced unrolled width-2 code, not the trait). Not supported: constraint degree
-above 2 (several quotient chunks; each contract `static_assert`s `QUOTIENT_CHUNKS_COUNT == 1`, and `verify` rejects `QUOTIENT_CHUNKS_COUNT != 1`), preprocessed or permutation traces, zero-knowledge
+above 2 (several quotient chunks; each contract `static_assert`s `air_checked<A>()`, which requires one chunk, and `verify` rejects any other count), preprocessed or permutation traces, zero-knowledge
 mode, other fields (the base-field arithmetic of the hot paths is KoalaBear-specific).
 The proof is one flat `MemArray<u256>` whose layout (offsets are functions of the parameters) is documented at the top
 of `fri.fe`. Queries, fold rounds and Merkle levels are loops, so the code size does not depend on the configuration.

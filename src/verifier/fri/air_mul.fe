@@ -9,9 +9,10 @@
 //! then
 //! 3. first row:  `a_0 = pv_0`                degree 2
 //!
-//! Packed degrees are `[2, 1, 2, 1, 2]`. `MAX_DEGREE` is their maximum.
+//! Packed degrees are `[2, 1, 2, 1, 2]`. Their maximum is the symbolic accumulator's degree.
+//! `verify` computes it; this module does not store it.
 use ingot::field::ext::Expr
-use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns, quotient_chunks_count}
+use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns}
 
 pub struct MulAir {}
 
@@ -28,12 +29,6 @@ pub const fn mul_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
     ctx.assert_first(acc, ctx.local(0).sub(ctx.public_value(0)))
 }
 
-const fn mul_degree() -> u256 {
-    with (Columns<Sym> = SymColumns {}) {
-        mul_eval<Sym>().degree()
-    }
-}
-
 /// The symbolic accumulator: degree 2, packed degrees `[2, 1, 2, 1, 2]`.
 pub const fn mul_symbolic() -> Sym {
     with (Columns<Sym> = SymColumns {}) {
@@ -46,8 +41,6 @@ impl Air for MulAir {
     const WIDTH_LEN: usize = 6
     const NUM_PUBLIC: u256 = 1
     const PUBLIC_LEN: usize = 1
-    const MAX_DEGREE: u256 = mul_degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         mul_eval()

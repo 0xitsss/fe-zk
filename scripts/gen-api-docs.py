@@ -152,6 +152,37 @@ def module_items(files):
     return out
 
 
+def trait_surface(path, trait, names):
+    """Associated items `names` of `pub trait trait`, in that order, plus the trait itself.
+    One-line items: `extract` would read past a const that has no `=`."""
+    lines = read(path).split("\n")
+    rel = os.path.relpath(path, ROOT)
+    start = None
+    for i, line in enumerate(lines):
+        if re.match(rf"^pub trait {re.escape(trait)}\b", line):
+            start = i
+            break
+    if start is None:
+        sys.exit(f"gen-api-docs: trait {trait} not found in {rel}")
+    sig, doc = extract(lines, start, "trait")
+    found = {}
+    i = start + 1
+    while i < len(lines) and lines[i] != "}":
+        m = re.match(r"^    (?:pub\s+)?(const\s+fn|const|fn)\s+(\w+)", lines[i])
+        if m and m.group(2) in names:
+            kind = "fn" if "fn" in m.group(1) else "const"
+            found[m.group(2)] = (kind, lines[i].strip(), extract(lines, i, kind)[1])
+        i += 1
+    missing = [n for n in names if n not in found]
+    if missing:
+        sys.exit(f"gen-api-docs: {trait} is missing {', '.join(missing)}")
+    out = [(trait, rel, "trait", sig, doc)]
+    for n in names:
+        kind, sig, doc = found[n]
+        out.append((f"{trait}::{n}", rel, kind, sig, doc))
+    return out
+
+
 def module_files(mod):
     """Files of the verifier module `mod`: its own file, plus `halo2/common.fe`. Generated
     per-circuit modules and the FRI configuration submodules are not part of the listing."""
@@ -183,7 +214,9 @@ def main():
             if name in seen:
                 continue
             seen.add(name)
-            if os.path.exists(os.path.join(SRC, *path.split("::"), orig + ".fe")):
+            decl = os.path.join(SRC, *path.split("::"), orig + ".fe")
+            # macOS compares paths case-insensitively, so `Fp.fe` matches `fp.fe`.
+            if os.path.exists(decl) and os.path.basename(decl) in os.listdir(os.path.dirname(decl)):
                 mods.append((path + "::" + orig, module_items(module_files(orig))))
                 continue
             d = find_decl(orig, path)
@@ -222,7 +255,12 @@ def main():
         out.append(f"After `use fe_zk::{short}`, call `{short}::<name>`.\n")
         out.append("| Name | Kind | Signature | Description |")
         out.append("|---|---|---|---|")
-        for name, f, kind, sig, doc in items:
+        rows = list(items)
+        if short == "fri":
+            air = os.path.join(SRC, "verifier", "fri", "air.fe")
+            rows.extend(trait_surface(air, "Air", ["WIDTH", "WIDTH_LEN", "NUM_PUBLIC", "PUBLIC_LEN", "eval"]))
+            rows.extend(trait_surface(air, "Columns", ["local", "next", "public_value"]))
+        for name, f, kind, sig, doc in rows:
             sig = sig.replace("|", "\\|")
             doc = doc.replace("|", "\\|")
             out.append(f"| `{name}` | {kind} | `{sig}` | {doc or '-'} [`{f}`](../{f}) |")

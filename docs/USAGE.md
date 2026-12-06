@@ -857,7 +857,7 @@ fn eip4844_point_evaluation() uses (call: Call, ctx: Ctx) {
 
 What is supported: **one family**. A Plonky3 0.8.0 `p3-uni-stark` proof of any AIR that implements the `Air` trait
 (`verify<A: Air>`; shipped: the **Fibonacci AIR** with 2 columns and public values `(a, b, x)`, and a 6-column
-multiplication AIR; `QUOTIENT_CHUNKS_COUNT == 1`), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
+multiplication AIR; one quotient chunk), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
 the Keccak `SerializingChallenger32`. The verifier logic is written once; what varies is a small
 configuration module (`FriParams`: trace width, trace height, blowup, final polynomial, number of queries, proof-of-work bits). Another AIR
 needs one `impl Air` (see `docs/DESIGN.md`, "Adding an AIR"), not new verifier code. The shipped secure configuration (2^10 rows, blowup 16, 20 queries, 20
@@ -972,8 +972,6 @@ impl Air for MulAir {
     const WIDTH_LEN: usize = 6
     const NUM_PUBLIC: u256 = 1
     const PUBLIC_LEN: usize = 1
-    const MAX_DEGREE: u256 = mul_degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         mul_eval()
@@ -981,18 +979,19 @@ impl Air for MulAir {
 }
 ```
 
-`mul_degree` is `mul_eval` under `with (Columns<Sym> = SymColumns {})`. That is Plonky3's `degree_multiple`, including
-the selector, so `MAX_DEGREE` is not a literal. `QUOTIENT_CHUNKS_COUNT` is `quotient_chunks_count(MAX_DEGREE)`. `verify` runs the same `eval` on the opened rows. `WIDTH_LEN` and
-`PUBLIC_LEN` equal `WIDTH` and `NUM_PUBLIC`; an array length has to be a `usize`.
+The implementation does not state a degree or a chunk count. `verify` runs `eval` on `Sym` and keeps that
+degree (`degree_multiple` from p3-air 0.8.0, selector included) and `quotient_chunks_count` of it. Those
+functions are not exported. The configuration module checks them with `static_assert(air_checked<MulAir>())`:
+`WIDTH_LEN` equals `WIDTH`, `PUBLIC_LEN` equals `NUM_PUBLIC` (an array length has to be a `usize`), and the
+computed chunk count is 1. `verify` runs the same `eval` on the opened rows.
 
-| Rust `AirBuilder` | Fe `AirCtx` |
+| Rust `AirBuilder` | Fe `Columns` (`ctx`) |
 |---|---|
 | `builder.assert_zero(x)` | `acc = ctx.assert_all(acc, x)` |
 | `builder.when_transition().assert_eq(x, y)` | `acc = ctx.assert_transition(acc, x.sub(y))` |
 | `builder.when_first_row()` / `when_last_row()` | `ctx.assert_first` / `ctx.assert_last` |
-| `local[i]`, `next[i]` | `ctx.local[i]`, `ctx.next[i]` |
+| `local[i]`, `next[i]` | `ctx.local(i)`, `ctx.next(i)` |
 | `builder.public_values()[i]` | `ctx.public_value(i)` |
-| same columns inside `const fn eval` | `ctx.local(i)`, `ctx.next(i)`, `ctx.public_value(i)` |
 
 The order matters: each assertion folds as `acc * alpha + selector * constraint`, as in Plonky3, so a reordered
 constraint gives a different value at `zeta` and the proof is rejected.
@@ -1011,7 +1010,7 @@ table of `emit_fe.py`). A new AIR adds one line to each: module, type name and c
 commitments, final polynomial, public values, proof of work, width and non-canonical words are rejected; changing
 any transcript input changes the challenges.
 
-Not supported yet: constraint degree above 2 (each contract `static_assert`s `QUOTIENT_CHUNKS_COUNT == 1`; `verify` still rejects `QUOTIENT_CHUNKS_COUNT != 1`), preprocessed and permutation
+Not supported yet: constraint degree above 2 (each contract `static_assert`s `air_checked<A>()`, which requires one chunk; `verify` still rejects any other count), preprocessed and permutation
 traces, zero-knowledge mode, fields other than KoalaBear.
 
 ## 5. Using the library directly

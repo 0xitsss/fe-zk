@@ -8,9 +8,10 @@
 //! 4. transition: `local.left + local.right = next.right`  degree 1
 //! 5. last row:   `local.right = x`      degree 2
 //!
-//! `MAX_DEGREE` is that vector's maximum, computed by running `eval` symbolically.
+//! The symbolic accumulator's degree is that vector's maximum. `verify` computes it; this
+//! module does not store it.
 use ingot::field::ext::Expr
-use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns, quotient_chunks_count}
+use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns}
 
 pub struct FibonacciAir {}
 
@@ -27,12 +28,6 @@ pub const fn fib_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
     ctx.assert_last(acc, l1.sub(ctx.public_value(2)))
 }
 
-const fn fib_degree() -> u256 {
-    with (Columns<Sym> = SymColumns {}) {
-        fib_eval<Sym>().degree()
-    }
-}
-
 /// The symbolic accumulator: degree 2, packed degrees `[2, 2, 1, 1, 2]`.
 pub const fn fib_symbolic() -> Sym {
     with (Columns<Sym> = SymColumns {}) {
@@ -45,8 +40,6 @@ impl Air for FibonacciAir {
     const WIDTH_LEN: usize = 2
     const NUM_PUBLIC: u256 = 3
     const PUBLIC_LEN: usize = 3
-    const MAX_DEGREE: u256 = fib_degree()
-    const QUOTIENT_CHUNKS_COUNT: u256 = quotient_chunks_count(Self::MAX_DEGREE)
 
     const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
         fib_eval()
