@@ -7,6 +7,7 @@ use core::ptr::MemArray
 use ingot::verifier::fri::FriParams
 use ingot::verifier::fri::verify as verify_with
 use ingot::verifier::fri::public_values
+use ingot::verifier::fri::air_checked
 use ingot::verifier::fri::air_fib::FibonacciAir
 
 pub const PARAMS: FriParams = FriParams {
@@ -29,6 +30,8 @@ pub const MAX_PROOF_WORDS: usize = 2730
 /// Plonky3 `FriParameters::conjectured_soundness_bits` of this configuration.
 pub const CONJECTURED_BITS: u256 = 100
 static_assert(CONJECTURED_BITS >= 100)
+/// Width, public count and one quotient chunk, computed from `eval`.
+static_assert(air_checked<FibonacciAir>())
 
 /// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see
 /// `docs/DESIGN.md`).

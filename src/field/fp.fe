@@ -26,11 +26,11 @@ pub type Goldilocks = Fp<GOLDILOCKS_P>
 impl<const P: u256> Field for Fp<P> {
     const MODULUS: u256 = P
 
-    fn zero() -> Self {
+    const fn zero() -> Self {
         Fp { v: 0 }
     }
 
-    fn one() -> Self {
+    const fn one() -> Self {
         Fp { v: 1 }
     }
 
@@ -46,11 +46,11 @@ impl<const P: u256> Field for Fp<P> {
         }
     }
 
-    fn reduce(_ v: u256) -> Self {
+    const fn reduce(_ v: u256) -> Self {
         Fp { v: v % P }
     }
 
-    fn to_canonical(self) -> u256 {
+    const fn to_canonical(self) -> u256 {
         self.v
     }
 
@@ -62,19 +62,19 @@ impl<const P: u256> Field for Fp<P> {
         self.v == other.v
     }
 
-    fn add(self, _ other: Self) -> Self {
+    const fn add(self, _ other: Self) -> Self {
         Fp { v: addmod(self.v, other.v, P) }
     }
 
     #[arithmetic(unchecked)]
-    fn sub(self, _ other: Self) -> Self {
+    const fn sub(self, _ other: Self) -> Self {
         // Invariant other.v < P, so P - other.v cannot underflow, and
         // other.v < P, so P - other.v is in (0, P]; addmod reduces P to 0.
         Fp { v: addmod(self.v, P - other.v, P) }
     }
 
     #[arithmetic(unchecked)]
-    fn neg(self) -> Self {
+    const fn neg(self) -> Self {
         if self.v == 0 {
             self
         } else {
@@ -83,7 +83,7 @@ impl<const P: u256> Field for Fp<P> {
         }
     }
 
-    fn mul(self, _ other: Self) -> Self {
+    const fn mul(self, _ other: Self) -> Self {
         Fp { v: mulmod(self.v, other.v, P) }
     }
 

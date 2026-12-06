@@ -113,8 +113,19 @@ After `use fe_zk::fri`, call `fri::<name>`.
 | `check_queries` | fn | `pub fn check_queries(_ c: FriParams, _ p: MemArray<u256>, _ ch: Challenges) -> bool` | Every query (`check_query`), then the `2 + F` pruned Merkle multi-openings over the leaves the queries produced (`merkle::verify_pruned`): the trace and quotient commitments at the query indices, fold round `j` at `index >> (j + 1)` against `fri_commits[j]`. [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
 | `check_air` | fn | `pub fn check_air<A: Air>(_ c: FriParams, _ p: MemArray<u256>, _ public: MemArray<u256>, _ ch: Challenges) -> bool` | `p3_uni_stark::verify_constraints` + `recompose_quotient_from_chunks` for the AIR `A`: `A::eval(..) / Z_H(zeta) == quotient(zeta)`, where `A::eval` folds the constraints with `alpha` in Plonky3's assertion order (`fri/air.fe`). [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
 | `public_values` | fn | `pub fn public_values<const N: usize>(_ a: [u256; N]) -> MemArray<u256>` | The public values `a` as a memory array (what `verify` takes). [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
-| `air_matches` | fn | `pub fn air_matches<A: Air>(_ c: FriParams) -> bool` | The configuration matches the AIR: trace width, supported constraint degree (one quotient chunk). [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
+| `air_checked` | fn | `pub const fn air_checked<A: Air>() -> bool` | Width, public-value count and quotient chunks agree with `eval`, and there is one chunk. [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
+| `air_matches` | fn | `pub fn air_matches<A: Air>(_ c: FriParams) -> bool` | The configuration matches the AIR: trace width, one quotient chunk, degree at least 1. [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
 | `verify` | fn | `pub fn verify<A: Air>(_ c: FriParams, _ p: MemArray<u256>, _ public: MemArray<u256>) -> bool` | Verify a STARK proof of the AIR `A` for configuration `c`. [`src/verifier/fri.fe`](../src/verifier/fri.fe) |
+| `Air` | trait | `pub trait Air` | Trace width is `WIDTH`, the public-value count is `NUM_PUBLIC`, and degree and the quotient chunk count are not constants of this trait. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Air::WIDTH` | const | `const WIDTH: u256` | Number of trace columns. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Air::WIDTH_LEN` | const | `const WIDTH_LEN: usize` | `WIDTH` as a `usize`, the type of an array length. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Air::NUM_PUBLIC` | const | `const NUM_PUBLIC: u256` | Number of public values (fixed by the AIR: safety rule 4). [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Air::PUBLIC_LEN` | const | `const PUBLIC_LEN: usize` | `NUM_PUBLIC` as a `usize`. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Air::eval` | fn | `const fn eval<E: Expr>() -> E uses (ctx: Columns<E>)` | Folded constraints, starting from `acc = 0`, in Plonky3's assertion order. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Columns` | trait | `pub trait Columns<E: Expr>` | Column context `ctx` of `Air::eval`. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Columns::local` | fn | `const fn local(self, _ i: usize) -> E` | Current row, column `i`: `ctx.local(i)` (Rust `local[i]`). [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Columns::next` | fn | `const fn next(self, _ i: usize) -> E` | Next row, column `i`: `ctx.next(i)` (Rust `next[i]`). [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
+| `Columns::public_value` | fn | `const fn public_value(self, _ i: usize) -> E` | Public value `i`: `ctx.public_value(i)`. [`src/verifier/fri/air.fe`](../src/verifier/fri/air.fe) |
 
 ## `verifier::gnark`
 

@@ -1,0 +1,20 @@
+// Probe: a generic const fn can read A::N and return a bool. static_assert at the call
+// site evaluates that bool. static_assert(A::N == 1) inside the generic function does not
+// resolve A::N (fe 26.5.0: `N` is not found).
+trait Mark {
+    const N: u256
+    const M: usize
+}
+
+struct Good {}
+
+impl Mark for Good {
+    const N: u256 = 1
+    const M: usize = 1
+}
+
+const fn checked<A: Mark>() -> bool {
+    (A::M as u256) == A::N && A::N == 1
+}
+
+static_assert(checked<Good>())

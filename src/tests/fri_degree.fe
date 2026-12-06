@@ -1,0 +1,642 @@
+//! `degree_multiple` of `Air::eval`, the same number Plonky3 0.8.0's `SymbolicAirBuilder`
+//! reports (`vectors/plonky3-stark/tests/degree.rs`, KoalaBear, trace length 8, no periodic
+//! columns). A selector's degree is included: `assert_first` multiplies by `is_first`.
+//! `static_assert` runs the symbolic context at compile time, so a drift fails the build.
+use ingot::field::ext::{Expr, KoalaBearExt4}
+use ingot::verifier::fri::{FriParams, air_checked, air_matches}
+use ingot::verifier::fri::air::{Air, Columns, Degree, Sym, SymColumns, VerifierColumns}
+use ingot::verifier::fri::air_fib::{FibonacciAir, fib_symbolic}
+use ingot::verifier::fri::air_mul::{MulAir, mul_symbolic}
+
+const P: u256 = 0x7f000001
+
+const fn at(_ s: Sym, _ i: u256) -> u256 {
+    s.constraint_degree(i)
+}
+
+// --- leaves -----------------------------------------------------------------
+
+const fn d_const0() -> u256 {
+    Sym::zero().degree()
+}
+const fn d_const1() -> u256 {
+    Sym::one().degree()
+}
+const fn d_const5() -> u256 {
+    Sym::constant(5).degree()
+}
+const fn d_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().degree()
+    }
+}
+const fn local0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.local(0)
+}
+const fn d_next() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        next0().degree()
+    }
+}
+const fn next0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.next(0)
+}
+const fn d_public() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().degree()
+    }
+}
+const fn public0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.public_value(0)
+}
+const fn public_is_const() -> bool {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().is_constant()
+    }
+}
+const fn d_alpha() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        alpha0().degree()
+    }
+}
+const fn alpha0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.alpha()
+}
+const fn alpha_is_const() -> bool {
+    with (Columns<Sym> = SymColumns {}) {
+        alpha0().is_constant()
+    }
+}
+const fn d_first() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        first0().degree()
+    }
+}
+const fn first0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.is_first()
+}
+const fn d_last() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        last0().degree()
+    }
+}
+const fn last0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.is_last()
+}
+const fn d_transition() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().degree()
+    }
+}
+const fn transition0() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.is_transition()
+}
+const fn transition_is_const() -> bool {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().is_constant()
+    }
+}
+
+static_assert(d_const0() == 0)
+static_assert(d_const1() == 0)
+static_assert(d_const5() == 0)
+static_assert(Sym::zero().is_constant())
+static_assert(Sym::constant(5).is_constant())
+static_assert(d_local() == 1)
+static_assert(d_next() == 1)
+static_assert(d_public() == 0)
+static_assert(!public_is_const())
+static_assert(d_alpha() == 0)
+static_assert(!alpha_is_const())
+static_assert(d_first() == 1)
+static_assert(d_last() == 1)
+static_assert(d_transition() == 0)
+static_assert(!transition_is_const())
+
+// --- algebra where a naive degree count disagrees with SymbolicBuilder -----
+
+const fn d_local_plus_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().add(Sym::zero()).degree()
+    }
+}
+const fn d_0_plus_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::zero().add(local0()).degree()
+    }
+}
+const fn d_local_minus_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().sub(Sym::zero()).degree()
+    }
+}
+const fn d_0_minus_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::zero().sub(local0()).degree()
+    }
+}
+const fn d_neg_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().neg().degree()
+    }
+}
+const fn d_local_times_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().mul(Sym::zero()).degree()
+    }
+}
+const fn d_0_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::zero().mul(local0()).degree()
+    }
+}
+const fn d_local_times_1() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().mul(Sym::one()).degree()
+    }
+}
+const fn d_1_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::one().mul(local0()).degree()
+    }
+}
+const fn d_2_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::constant(2).mul(local0()).degree()
+    }
+}
+const fn d_2_plus_3() -> u256 {
+    Sym::constant(2).add(Sym::constant(3)).degree()
+}
+const fn d_sum_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::constant(2).add(Sym::constant(3)).mul(local0()).degree()
+    }
+}
+const fn d_sub1_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::one().sub(Sym::one()).mul(local0()).degree()
+    }
+}
+const fn d_two_minus_two() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::one().add(Sym::one()).sub(Sym::constant(2)).mul(local0()).degree()
+    }
+}
+const fn d_wrap_zero() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::constant(P - 1).add(Sym::one()).mul(local0()).degree()
+    }
+}
+const fn d_wrap_one() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        Sym::constant(P - 1).add(Sym::constant(2)).mul(local0()).degree()
+    }
+}
+const fn d_local_minus_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().sub(local0()).degree()
+    }
+}
+const fn d_cancel_times_next() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().sub(local0()).mul(next0()).degree()
+    }
+}
+const fn d_local_plus_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().add(local0()).degree()
+    }
+}
+const fn d_local_plus_next() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().add(next0()).degree()
+    }
+}
+const fn d_local_times_next() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().mul(next0()).degree()
+    }
+}
+const fn d_cube() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().mul(local0()).mul(local0()).degree()
+    }
+}
+const fn d_quad_plus_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        local0().mul(next0()).add(local0()).degree()
+    }
+}
+const fn d_public_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().mul(local0()).degree()
+    }
+}
+const fn d_public_minus_public() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().sub(public0()).degree()
+    }
+}
+const fn d_public_cancel_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().sub(public0()).mul(local0()).degree()
+    }
+}
+const fn d_public_times_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        public0().mul(Sym::zero()).degree()
+    }
+}
+const fn d_alpha_cancel_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        alpha0().sub(alpha0()).mul(local0()).degree()
+    }
+}
+const fn d_trans_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().mul(local0()).degree()
+    }
+}
+const fn d_trans_times_quad() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().mul(local0().mul(next0())).degree()
+    }
+}
+const fn d_trans_cancel_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().sub(transition0()).mul(local0()).degree()
+    }
+}
+const fn d_first_times_local() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        first0().mul(local0()).degree()
+    }
+}
+const fn d_last_times_quad() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        last0().mul(local0().mul(next0())).degree()
+    }
+}
+const fn d_first_times_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        first0().mul(Sym::zero()).degree()
+    }
+}
+const fn d_trans_times_0() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        transition0().mul(Sym::zero()).degree()
+    }
+}
+const fn d_first_times_1() -> u256 {
+    with (Columns<Sym> = SymColumns {}) {
+        first0().mul(Sym::one()).degree()
+    }
+}
+const fn d_neg5() -> u256 {
+    Sym::constant(5).neg().degree()
+}
+
+static_assert(d_local_plus_0() == 1)
+static_assert(d_0_plus_local() == 1)
+static_assert(d_local_minus_0() == 1)
+static_assert(d_0_minus_local() == 1)
+static_assert(d_neg_local() == 1)
+static_assert(d_local_times_0() == 0)
+static_assert(d_0_times_local() == 0)
+static_assert(d_local_times_1() == 1)
+static_assert(d_1_times_local() == 1)
+static_assert(d_2_times_local() == 1)
+static_assert(d_2_plus_3() == 0)
+static_assert(d_sum_times_local() == 1)
+static_assert(d_sub1_times_local() == 0)
+static_assert(d_two_minus_two() == 0)
+static_assert(d_wrap_zero() == 0)
+static_assert(d_wrap_one() == 1)
+static_assert(d_local_minus_local() == 1)
+static_assert(d_cancel_times_next() == 2)
+static_assert(d_local_plus_local() == 1)
+static_assert(d_local_plus_next() == 1)
+static_assert(d_local_times_next() == 2)
+static_assert(d_cube() == 3)
+static_assert(d_quad_plus_local() == 2)
+static_assert(d_public_times_local() == 1)
+static_assert(d_public_minus_public() == 0)
+static_assert(d_public_cancel_times_local() == 1)
+static_assert(d_public_times_0() == 0)
+static_assert(d_alpha_cancel_times_local() == 1)
+static_assert(d_trans_times_local() == 1)
+static_assert(d_trans_times_quad() == 2)
+static_assert(d_trans_cancel_times_local() == 1)
+static_assert(d_first_times_local() == 2)
+static_assert(d_last_times_quad() == 3)
+static_assert(d_first_times_0() == 0)
+static_assert(d_trans_times_0() == 0)
+static_assert(d_first_times_1() == 1)
+static_assert(d_neg5() == 0)
+static_assert(Sym::constant(5).neg().is_constant())
+
+// --- one constraint: the degree of the symbolic accumulator -------------------
+
+const fn assert_all_local() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_all(Sym::zero(), ctx.local(0))
+}
+const fn assert_all_quad() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_all(Sym::zero(), ctx.local(0).mul(ctx.next(0)))
+}
+const fn assert_all_cube() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_all(
+        Sym::zero(),
+        ctx.local(0).mul(ctx.local(0)).mul(ctx.local(0)),
+    )
+}
+const fn assert_all_zero() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_all(Sym::zero(), ctx.local(0).mul(Sym::zero()))
+}
+const fn assert_all_public_cancel() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_all(Sym::zero(), ctx.public_value(0).sub(ctx.public_value(0)))
+}
+const fn assert_first_local_public() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_first(Sym::zero(), ctx.local(0).sub(ctx.public_value(0)))
+}
+const fn assert_last_local_public() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_last(Sym::zero(), ctx.local(0).sub(ctx.public_value(0)))
+}
+const fn assert_trans_local_next() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_transition(Sym::zero(), ctx.local(0).sub(ctx.next(0)))
+}
+const fn assert_trans_quad() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_transition(
+        Sym::zero(),
+        ctx.local(0).mul(ctx.next(0)).sub(ctx.next(0)),
+    )
+}
+const fn assert_first_quad() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_first(Sym::zero(), ctx.local(0).mul(ctx.next(0)))
+}
+const fn assert_first_cancel() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_first(Sym::zero(), ctx.local(0).sub(ctx.local(0)))
+}
+const fn assert_trans_zero() -> Sym uses (ctx: Columns<Sym>) {
+    ctx.assert_transition(Sym::zero(), Sym::zero())
+}
+const fn assert_empty() -> Sym uses (ctx: Columns<Sym>) {
+    let _unused = ctx.alpha()
+    Sym::zero()
+}
+
+const fn sym_of_all_local() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_all_local()
+    }
+}
+const fn sym_of_all_quad() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_all_quad()
+    }
+}
+const fn sym_of_all_cube() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_all_cube()
+    }
+}
+const fn sym_of_all_zero() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_all_zero()
+    }
+}
+const fn sym_of_all_public() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_all_public_cancel()
+    }
+}
+const fn sym_of_first_lp() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_first_local_public()
+    }
+}
+const fn sym_of_last_lp() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_last_local_public()
+    }
+}
+const fn sym_of_trans_ln() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_trans_local_next()
+    }
+}
+const fn sym_of_trans_quad() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_trans_quad()
+    }
+}
+const fn sym_of_first_quad() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_first_quad()
+    }
+}
+const fn sym_of_first_cancel() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_first_cancel()
+    }
+}
+const fn sym_of_trans_zero() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_trans_zero()
+    }
+}
+const fn sym_of_empty() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        assert_empty()
+    }
+}
+
+static_assert(sym_of_all_local().degree() == 1)
+static_assert(sym_of_all_quad().degree() == 2)
+static_assert(sym_of_all_cube().degree() == 3)
+static_assert(sym_of_all_zero().degree() == 0)
+static_assert(sym_of_all_public().degree() == 0)
+static_assert(sym_of_first_lp().degree() == 2)
+static_assert(sym_of_last_lp().degree() == 2)
+static_assert(sym_of_trans_ln().degree() == 1)
+static_assert(sym_of_trans_quad().degree() == 2)
+static_assert(sym_of_first_quad().degree() == 3)
+static_assert(sym_of_first_cancel().degree() == 2)
+static_assert(sym_of_trans_zero().degree() == 0)
+static_assert(sym_of_empty().degree() == 0)
+static_assert(sym_of_empty().constraint_count() == 0)
+
+// --- several constraints -----------------------------------------------------
+
+const fn fib() -> Sym {
+    fib_symbolic()
+}
+const fn mul() -> Sym {
+    mul_symbolic()
+}
+
+static_assert(fib().degree() == 2)
+static_assert(fib().constraint_count() == 5)
+static_assert(at(fib(), 0) == 2)
+static_assert(at(fib(), 1) == 2)
+static_assert(at(fib(), 2) == 1)
+static_assert(at(fib(), 3) == 1)
+static_assert(at(fib(), 4) == 2)
+static_assert(air_checked<FibonacciAir>())
+static_assert((FibonacciAir::WIDTH_LEN as u256) == FibonacciAir::WIDTH)
+static_assert((FibonacciAir::PUBLIC_LEN as u256) == FibonacciAir::NUM_PUBLIC)
+static_assert((MulAir::WIDTH_LEN as u256) == MulAir::WIDTH)
+static_assert((MulAir::PUBLIC_LEN as u256) == MulAir::NUM_PUBLIC)
+
+static_assert(mul().degree() == 2)
+static_assert(mul().constraint_count() == 5)
+static_assert(at(mul(), 0) == 2)
+static_assert(at(mul(), 1) == 1)
+static_assert(at(mul(), 2) == 2)
+static_assert(at(mul(), 3) == 1)
+static_assert(at(mul(), 4) == 2)
+static_assert(air_checked<MulAir>())
+
+/// Cubic constraint plus a linear transition. `air_matches` rejects degree 3.
+struct CubicAir {}
+
+const fn cubic_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    let x = ctx.local(0)
+    let acc = ctx.assert_all(E::zero(), x.mul(x).mul(x))
+    ctx.assert_transition(acc, x.sub(ctx.next(0)))
+}
+
+const fn cubic_symbolic() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        cubic_eval<Sym>()
+    }
+}
+
+impl Air for CubicAir {
+    const WIDTH: u256 = 1
+    const WIDTH_LEN: usize = 1
+    const NUM_PUBLIC: u256 = 0
+    const PUBLIC_LEN: usize = 0
+
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        cubic_eval()
+    }
+}
+
+/// Only `local = next` on transition rows. Degree 1 is accepted.
+struct TransitionAir {}
+
+const fn transition_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    ctx.assert_transition(E::zero(), ctx.local(0).sub(ctx.next(0)))
+}
+
+const fn transition_symbolic() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        transition_eval<Sym>()
+    }
+}
+
+impl Air for TransitionAir {
+    const WIDTH: u256 = 1
+    const WIDTH_LEN: usize = 1
+    const NUM_PUBLIC: u256 = 0
+    const PUBLIC_LEN: usize = 0
+
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        transition_eval()
+    }
+}
+
+/// No constraints. Degree 0 is rejected.
+struct EmptyAir {}
+
+const fn empty_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    let _unused = ctx.alpha()
+    E::zero()
+}
+
+const fn empty_symbolic() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        empty_eval<Sym>()
+    }
+}
+
+impl Air for EmptyAir {
+    const WIDTH: u256 = 1
+    const WIDTH_LEN: usize = 1
+    const NUM_PUBLIC: u256 = 0
+    const PUBLIC_LEN: usize = 0
+
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        empty_eval()
+    }
+}
+
+static_assert(cubic_symbolic().degree() == 3)
+static_assert(cubic_symbolic().constraint_count() == 2)
+static_assert(at(cubic_symbolic(), 0) == 3)
+static_assert(at(cubic_symbolic(), 1) == 1)
+
+static_assert(transition_symbolic().degree() == 1)
+static_assert(at(transition_symbolic(), 0) == 1)
+static_assert(air_checked<TransitionAir>())
+
+static_assert(empty_symbolic().degree() == 0)
+static_assert(empty_symbolic().constraint_count() == 0)
+static_assert(air_checked<EmptyAir>())
+
+fn params(_ width: u256) -> FriParams {
+    FriParams {
+        width,
+        log_n: 3,
+        log_blowup: 1,
+        log_final: 1,
+        num_queries: 1,
+        commit_pow_bits: 0,
+        query_pow_bits: 0,
+        stark_pattern: 0,
+        pcs_pattern: 0,
+        fri_pattern: 0,
+    }
+}
+
+#[test]
+fn symbolic_degree_matches_constraint_vector() {
+    let fib_s = fib_symbolic()
+    assert(fib_s.degree() == 2)
+    assert(fib_s.constraint_count() == 5)
+    assert(fib_s.constraint_degree(0) == 2)
+    assert(fib_s.constraint_degree(2) == 1)
+    let mul_s = mul_symbolic()
+    assert(mul_s.degree() == 2)
+    assert(mul_s.constraint_degree(1) == 1)
+    assert(cubic_symbolic().degree() == 3)
+    assert(transition_symbolic().degree() == 1)
+    assert(empty_symbolic().degree() == 0)
+    // degree 0 and degree above 2 stay rejected; the symbolic run still happens
+    assert(air_matches<FibonacciAir>(params(2)))
+    assert(!air_matches<FibonacciAir>(params(1)))
+    assert(air_matches<MulAir>(params(6)))
+    assert(!air_matches<CubicAir>(params(1)))
+    assert(air_matches<TransitionAir>(params(1)))
+    assert(!air_matches<EmptyAir>(params(1)))
+}
+
+#[test]
+fn verifier_context_folds_a_zero_row() {
+    let z = KoalaBearExt4::zero()
+    let cols = VerifierColumns<2, 3> {
+        local: [z, z],
+        next: [z, z],
+        public: [z, z, z],
+        alpha: z,
+        is_first: z,
+        is_last: z,
+        is_transition: z,
+    }
+    let acc = with (Columns<KoalaBearExt4> = cols) {
+        FibonacciAir::eval<KoalaBearExt4>()
+    }
+    // every constraint is 0 - 0, and every selector is 0, so the fold stays 0
+    assert(acc.eq(z))
+}

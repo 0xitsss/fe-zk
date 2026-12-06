@@ -317,6 +317,7 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     l(w, "use ingot::verifier::fri::FriParams");
     l(w, "use ingot::verifier::fri::verify as verify_with");
     l(w, "use ingot::verifier::fri::public_values");
+    l(w, "use ingot::verifier::fri::air_checked");
     l(w, &format!("use ingot::verifier::fri::{air_mod}::{air_ty}"));
     l(w, "");
     l(w, "pub const PARAMS: FriParams = FriParams {");
@@ -341,6 +342,8 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     if let Some(m) = o.min_bits {
         l(w, &format!("static_assert(CONJECTURED_BITS >= {m})"));
     }
+    l(w, "/// Width, public count and one quotient chunk, computed from `eval`.");
+    l(w, &format!("static_assert(air_checked<{air_ty}>())"));
     l(w, "");
     l(w, "/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see");
     l(w, "/// `docs/DESIGN.md`).");

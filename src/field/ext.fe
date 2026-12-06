@@ -23,16 +23,16 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
         Ext4 { c0, c1, c2, c3 }
     }
 
-    pub fn zero() -> Self {
+    pub const fn zero() -> Self {
         Ext4 { c0: F::zero(), c1: F::zero(), c2: F::zero(), c3: F::zero() }
     }
 
-    pub fn one() -> Self {
+    pub const fn one() -> Self {
         Ext4 { c0: F::one(), c1: F::zero(), c2: F::zero(), c3: F::zero() }
     }
 
     /// Embed a base-field element.
-    pub fn from_base(_ a: F) -> Self {
+    pub const fn from_base(_ a: F) -> Self {
         Ext4 { c0: a, c1: F::zero(), c2: F::zero(), c3: F::zero() }
     }
 
@@ -53,7 +53,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
         self.c0.eq(o.c0) && self.c1.eq(o.c1) && self.c2.eq(o.c2) && self.c3.eq(o.c3)
     }
 
-    pub fn add(self, _ o: Self) -> Self {
+    pub const fn add(self, _ o: Self) -> Self {
         Ext4 {
             c0: self.c0.add(o.c0),
             c1: self.c1.add(o.c1),
@@ -62,7 +62,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
         }
     }
 
-    pub fn sub(self, _ o: Self) -> Self {
+    pub const fn sub(self, _ o: Self) -> Self {
         Ext4 {
             c0: self.c0.sub(o.c0),
             c1: self.c1.sub(o.c1),
@@ -71,7 +71,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
         }
     }
 
-    pub fn neg(self) -> Self {
+    pub const fn neg(self) -> Self {
         Ext4 { c0: self.c0.neg(), c1: self.c1.neg(), c2: self.c2.neg(), c3: self.c3.neg() }
     }
 
@@ -80,7 +80,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
         Ext4 { c0: self.c0.mul(k), c1: self.c1.mul(k), c2: self.c2.mul(k), c3: self.c3.mul(k) }
     }
 
-    pub fn mul(self, _ o: Self) -> Self {
+    pub const fn mul(self, _ o: Self) -> Self {
         // Small fields (`p, W < 2^64`): lazy reduction, one `% p` per coefficient.
         if F::MODULUS < 0x10000000000000000 && W < 0x10000000000000000 {
             return self.mul_lazy(o)
@@ -89,7 +89,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
     }
 
     /// Schoolbook product with every intermediate reduced.
-    fn mul_checked(self, _ o: Self) -> Self {
+    const fn mul_checked(self, _ o: Self) -> Self {
         let w = F::reduce(W)
         // x^4 = W
         let c0 = self
@@ -128,7 +128,7 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
     /// far below `2^256`; `c1`, `c2`, `c3` are smaller. One `% p` per coefficient then gives
     /// the canonical value, so the result equals `mul_checked` exactly.
     #[arithmetic(unchecked)]
-    fn mul_lazy(self, _ o: Self) -> Self {
+    const fn mul_lazy(self, _ o: Self) -> Self {
         let a0 = self.c0.to_canonical()
         let a1 = self.c1.to_canonical()
         let a2 = self.c2.to_canonical()
@@ -199,5 +199,57 @@ impl<F: Field + Copy, const W: u256> Ext4<F, W> {
             },
             Option::None => Option::None,
         }
+    }
+}
+
+/// The operations an AIR constraint expression needs. `KoalaBearExt4` evaluates them in the
+/// field; the symbolic type in `fri/air.fe` evaluates the same operations as Plonky3's
+/// `degree_multiple`. Polynomial degree is not one of these operations: a field element has
+/// none, and `eval` is generic over `Expr`, so a constraint cannot ask an expression for it.
+pub trait Expr: Copy {
+    const fn zero() -> Self
+    const fn one() -> Self
+    const fn add(self, _ o: Self) -> Self
+    const fn sub(self, _ o: Self) -> Self
+    const fn mul(self, _ o: Self) -> Self
+    const fn neg(self) -> Self
+}
+
+impl<F: Field + Copy, const W: u256> Expr for Ext4<F, W> {
+    const fn zero() -> Self {
+        Ext4 { c0: F::zero(), c1: F::zero(), c2: F::zero(), c3: F::zero() }
+    }
+
+    const fn one() -> Self {
+        Ext4 { c0: F::one(), c1: F::zero(), c2: F::zero(), c3: F::zero() }
+    }
+
+    const fn add(self, _ o: Self) -> Self {
+        Ext4 {
+            c0: self.c0.add(o.c0),
+            c1: self.c1.add(o.c1),
+            c2: self.c2.add(o.c2),
+            c3: self.c3.add(o.c3),
+        }
+    }
+
+    const fn sub(self, _ o: Self) -> Self {
+        Ext4 {
+            c0: self.c0.sub(o.c0),
+            c1: self.c1.sub(o.c1),
+            c2: self.c2.sub(o.c2),
+            c3: self.c3.sub(o.c3),
+        }
+    }
+
+    const fn neg(self) -> Self {
+        Ext4 { c0: self.c0.neg(), c1: self.c1.neg(), c2: self.c2.neg(), c3: self.c3.neg() }
+    }
+
+    const fn mul(self, _ o: Self) -> Self {
+        if F::MODULUS < 0x10000000000000000 && W < 0x10000000000000000 {
+            return self.mul_lazy(o)
+        }
+        self.mul_checked(o)
     }
 }
