@@ -292,7 +292,7 @@ Full list with details: [docs/LIMITATIONS.md](docs/LIMITATIONS.md). The ones tha
 
 - **Not audited.** Research-grade; read [docs/SAFETY.md](docs/SAFETY.md) and the [integration checklist](docs/USAGE.md#7-integration-safety-checklist) first.
 - **Gas.** 1.02-1.17x of the reference Solidity verifiers; deployed code is larger.
-- **FRI/STARK.** Plonky3 0.8.0 `uni-stark`, KoalaBear, constraint degree at most 2; 100 bits conjectured, about 59 proven.
+- **FRI/STARK.** Plonky3 0.8.0 `uni-stark`, KoalaBear, quotient chunks a power of two up to 16; 100 bits conjectured, about 59 proven.
 - **halo2.** One circuit shape (single phase, one instance column, no challenges).
 - **G2 points in proofs.** The subgroup check of a proof's G2 point relies on the EIP-197 pairing precompile, tested on revm.
 - **`false` is not a verdict if your contract swallows reverts.** Too little gas reverts instead of returning `false`.

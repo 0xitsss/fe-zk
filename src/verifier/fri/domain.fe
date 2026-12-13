@@ -1,0 +1,124 @@
+//! Two-adic domains and polynomials: quotient-chunk coset shifts, vanishing polynomials,
+//! bit reversal of a domain index, and Horner evaluation of the final FRI polynomial.
+//! `fri.fe` re-exports `quotient_chunk_shift`.
+use core::ptr::MemArray
+use std::evm::crypto::mulmod
+use ingot::field::{Field, KoalaBear}
+use ingot::field::ext::KoalaBearExt4
+use ingot::verifier::fri::arith::{KB_GENERATOR, KB_P, KB_TWO_ADIC_24, at, kb, noncanonical}
+
+type E = KoalaBearExt4
+
+/// `log2` of a power of two in `1..=256`. The loop is capped so a huge `n` cannot wrap `p`.
+pub const fn log2_pow2(_ n: u256) -> u256 {
+    var l: u256 = 0
+    var p: u256 = 1
+    while l < 8 && p < n {
+        p = p + p
+        l += 1
+    }
+    l
+}
+
+/// `x^(2^k) mod p` by `k` squarings.
+const fn kb_pow2k(_ b: u256, _ k: u256) -> u256 {
+    var acc: u256 = b
+    var i: u256 = 0
+    while i < k {
+        acc = mulmod(acc, acc, KB_P)
+        i += 1
+    }
+    acc
+}
+
+/// `KoalaBear::two_adic_generator(k)` as a canonical word, `k <= 24`. Above that, `0`.
+const fn two_adic_word(_ k: u256) -> u256 {
+    if k > 24 { return 0 }
+    kb_pow2k(KB_TWO_ADIC_24, 24 - k)
+}
+
+/// Shift of quotient chunk `i`: `GENERATOR * mu^i`,
+/// `mu = two_adic_generator(log_n + log2(num_chunks))`.
+/// Plonky3 `split_domains` of the disjoint coset `gK` (`p3-commit` 0.8 `domain.rs`).
+pub const fn quotient_chunk_shift(_ log_n: u256, _ num_chunks: u256, _ i: u256) -> u256 {
+    let mu = two_adic_word(log_n + log2_pow2(num_chunks))
+    var acc: u256 = KB_GENERATOR
+    var t: u256 = 0
+    while t < i {
+        acc = mulmod(acc, mu, KB_P)
+        t += 1
+    }
+    acc
+}
+
+/// `Z_{sH}(X) = (s^{-1} X)^{2^{log_n}} - 1` at an extension point.
+pub fn vanishing_at(_ shift: u256, _ log_n: u256, _ point: E) -> Option<E> {
+    match kb(shift).inv() {
+        Option::Some(s_inv) => {
+            Option::Some(
+                point.scale(s_inv).exp_power_of_2(log_n as usize).sub(E::one()),
+            )
+        },
+        Option::None => Option::None,
+    }
+}
+
+/// The same vanishing polynomial at a base-field point.
+pub fn vanishing_at_base(_ shift: u256, _ log_n: u256, _ x: u256) -> Option<KoalaBear> {
+    match kb(shift).inv() {
+        Option::Some(s_inv) => {
+            Option::Some(kb(x).mul(s_inv).pow(1 << log_n).sub(KoalaBear::one()))
+        },
+        Option::None => Option::None,
+    }
+}
+
+/// `reverse_bits_len`: reverse the low `bits` bits of `v`.
+fn reverse_bits(_ v: u256, _ bits: u256) -> u256 {
+    var r: u256 = 0
+    var x: u256 = v
+    var i: u256 = 0
+    while i < bits {
+        r = (r << 1) | (x & 1)
+        x = x >> 1
+        i += 1
+    }
+    r
+}
+
+/// Final polynomial `sum_i c_i x^i` (`n` extension coefficients at words `off ..`, 4 words each)
+/// evaluated by Horner at the base-field point `x` on each of the 4 lanes, compared with the
+/// lanes `f0..f3`. The coefficient words are range-checked by `proof_is_canonical`
+/// (`words_canonical` over the final polynomial) before this is reached, and are checked again
+/// here. Unchecked arithmetic: accumulators `< p < 2^31`, `x < p`, so `acc * x + w < 2^62 + 2^31`.
+#[arithmetic(unchecked)]
+pub fn horner_final(
+    _ p: MemArray<u256>,
+    _ off: u256,
+    _ n: u256,
+    _ x: u256,
+    _ f0: u256,
+    _ f1: u256,
+    _ f2: u256,
+    _ f3: u256,
+) -> bool {
+    var a0: u256 = 0
+    var a1: u256 = 0
+    var a2: u256 = 0
+    var a3: u256 = 0
+    var bad: u256 = 0
+    var i = n
+    while i > 0 {
+        i -= 1
+        let w0 = at(p, off + 4 * i)
+        let w1 = at(p, off + 4 * i + 1)
+        let w2 = at(p, off + 4 * i + 2)
+        let w3 = at(p, off + 4 * i + 3)
+        bad = bad | noncanonical(w0) | noncanonical(w1) | noncanonical(w2) | noncanonical(w3)
+        a0 = (a0 * x + w0) % KB_P
+        a1 = (a1 * x + w1) % KB_P
+        a2 = (a2 * x + w2) % KB_P
+        a3 = (a3 * x + w3) % KB_P
+    }
+    bad == 0 && a0 == f0 && a1 == f1 && a2 == f2 && a3 == f3
+}

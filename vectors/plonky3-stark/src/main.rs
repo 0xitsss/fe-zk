@@ -42,8 +42,15 @@ struct Cfg {
     num_queries: usize,
     commit_pow_bits: usize,
     query_pow_bits: usize,
-    /// `fib` (default) or `mul` (see `MulAir`).
-    mul_air: bool,
+    /// `fib` (default), `mul` (`MulAir`) or `golden` (`GoldenAir`).
+    air: WhichAir,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhichAir {
+    Fib,
+    Mul,
+    Golden,
 }
 
 /// Grinding bits of the scripted challenger session (independent of the proof configuration).
@@ -58,7 +65,7 @@ impl Cfg {
             num_queries: 4,
             commit_pow_bits: 0,
             query_pow_bits: 3,
-            mul_air: false,
+            air: WhichAir::Fib,
         };
         let mut out = PathBuf::from("fib");
         let mut args = std::env::args().skip(1);
@@ -72,8 +79,9 @@ impl Cfg {
                 "--commit-pow" => c.commit_pow_bits = num(),
                 "--query-pow" => c.query_pow_bits = num(),
                 "--air" => match args.next().expect("air").as_str() {
-                    "fib" => c.mul_air = false,
-                    "mul" => c.mul_air = true,
+                    "fib" => c.air = WhichAir::Fib,
+                    "mul" => c.air = WhichAir::Mul,
+                    "golden" => c.air = WhichAir::Golden,
                     other => panic!("unknown air {other}"),
                 },
                 other => out = PathBuf::from(other),
@@ -184,6 +192,61 @@ impl<AB: AirBuilder> Air<AB> for MulAir {
         }
         builder.when_first_row().assert_eq(local[0].clone(), pv0);
     }
+}
+
+/// Golden section in KoalaBear. One step of `x |-> 1 + 1/x` is `x' * x - x - 1 = 0` (degree 2).
+/// A row holds three consecutive terms and one constraint is the product of two steps (degree 4,
+/// four quotient chunks). Each step is also asserted on its own, so a row must take both.
+/// Width 3, one public value (the first term of the first row).
+pub struct GoldenAir {}
+
+impl<F> BaseAir<F> for GoldenAir {
+    fn width(&self) -> usize {
+        3
+    }
+
+    fn num_public_values(&self) -> usize {
+        1
+    }
+}
+
+impl<AB: AirBuilder> Air<AB> for GoldenAir {
+    fn eval(&self, builder: &mut AB) {
+        let main = builder.main();
+        let (local, next) = (main.current_slice(), main.next_slice());
+        let x0 = local[0].clone();
+        let x1 = local[1].clone();
+        let x2 = local[2].clone();
+        let step0 = x1.clone() * x0.clone() - x0.clone() - AB::Expr::ONE;
+        let step1 = x2.clone() * x1.clone() - x1.clone() - AB::Expr::ONE;
+        builder.assert_zero(step0.clone());
+        builder.assert_zero(step1.clone());
+        builder.assert_zero(step0 * step1);
+        let pv0 = builder.public_values()[0].clone();
+        let mut when_transition = builder.when_transition();
+        when_transition.assert_eq(x1.clone(), next[0].clone());
+        when_transition.assert_eq(x2, next[1].clone());
+        builder.when_first_row().assert_eq(x0, pv0);
+    }
+}
+
+/// Orbit of `x |-> 1 + 1/x` starting at 2. Row `r` is `(t_r, t_{r+1}, t_{r+2})`.
+fn generate_golden_trace(n: usize) -> (RowMajorMatrix<Val>, Val) {
+    let start = Val::from_u64(2);
+    let mut terms = Vec::with_capacity(n + 2);
+    let mut x = start;
+    for _ in 0..n + 2 {
+        assert!(!x.is_zero(), "golden orbit hit zero");
+        terms.push(x);
+        x = (x + Val::ONE) * x.inverse();
+    }
+    let mut values = Vec::with_capacity(3 * n);
+    for r in 0..n {
+        values.push(terms[r]);
+        values.push(terms[r + 1]);
+        values.push(terms[r + 2]);
+    }
+    (RowMajorMatrix::new(values, 3), start)
 }
 
 /// Mul trace: repetition `r` has `a = 5 r + row + 1` (so `a + 1 = next a`), `b` a fixed
@@ -469,33 +532,51 @@ fn main() {
 
     let n = 1usize << cfg.log_trace_rows;
     let config = make_config(&cfg);
-    let (proof, pis, air_name, width, transcript) = if cfg.mul_air {
-        let trace = generate_mul_trace(n);
-        let pis = vec![trace.get(0, 0).unwrap()];
-        let proof = prove(&config, &MulAir {}, trace, &pis).expect("prove");
-        verify(&config, &MulAir {}, &proof, &pis).expect("plonky3 rejects its own proof");
-        let tr = transcript_dump(&cfg, &config, &MulAir {}, &proof, &pis);
-        (
-            proof,
-            pis,
-            "Mul: REPS=2 triples (a,b,c) per row, width 6; every row a*b=c; transition a'=a+1; first row a_0=pv0 (degree 2, 1 public value)",
-            3 * MUL_REPS,
-            tr,
-        )
-    } else {
-        let trace = generate_trace(0, 1, n);
-        let x = trace.get(n - 1, 1).unwrap();
-        let pis = vec![Val::ZERO, Val::ONE, x];
-        let proof = prove(&config, &FibonacciAir {}, trace, &pis).expect("prove");
-        verify(&config, &FibonacciAir {}, &proof, &pis).expect("plonky3 rejects its own proof");
-        let tr = transcript_dump(&cfg, &config, &FibonacciAir {}, &proof, &pis);
-        (
-            proof,
-            pis,
-            "Fibonacci: columns (left,right); first row left=pv0,right=pv1; transition left'=right, right'=left+right; last row right=pv2",
-            2,
-            tr,
-        )
+    let (proof, pis, air_name, width, transcript) = match cfg.air {
+        WhichAir::Mul => {
+            let trace = generate_mul_trace(n);
+            let pis = vec![trace.get(0, 0).unwrap()];
+            let proof = prove(&config, &MulAir {}, trace, &pis).expect("prove");
+            verify(&config, &MulAir {}, &proof, &pis).expect("plonky3 rejects its own proof");
+            let tr = transcript_dump(&cfg, &config, &MulAir {}, &proof, &pis);
+            (
+                proof,
+                pis,
+                "Mul: REPS=2 triples (a,b,c) per row, width 6; every row a*b=c; transition a'=a+1; first row a_0=pv0 (degree 2, 1 public value)",
+                3 * MUL_REPS,
+                tr,
+            )
+        }
+        WhichAir::Golden => {
+            let (trace, start) = generate_golden_trace(n);
+            let pis = vec![start];
+            let proof = prove(&config, &GoldenAir {}, trace, &pis).expect("prove");
+            verify(&config, &GoldenAir {}, &proof, &pis).expect("plonky3 rejects its own proof");
+            assert_eq!(proof.opened_values.quotient_chunks.len(), 4);
+            let tr = transcript_dump(&cfg, &config, &GoldenAir {}, &proof, &pis);
+            (
+                proof,
+                pis,
+                "Golden: columns (x0,x1,x2); steps x1*x0-x0-1 and x2*x1-x1-1, and their product (degree 4, 4 chunks); transition shifts the window; first row x0=pv0",
+                3,
+                tr,
+            )
+        }
+        WhichAir::Fib => {
+            let trace = generate_trace(0, 1, n);
+            let x = trace.get(n - 1, 1).unwrap();
+            let pis = vec![Val::ZERO, Val::ONE, x];
+            let proof = prove(&config, &FibonacciAir {}, trace, &pis).expect("prove");
+            verify(&config, &FibonacciAir {}, &proof, &pis).expect("plonky3 rejects its own proof");
+            let tr = transcript_dump(&cfg, &config, &FibonacciAir {}, &proof, &pis);
+            (
+                proof,
+                pis,
+                "Fibonacci: columns (left,right); first row left=pv0,right=pv1; transition left'=right, right'=left+right; last row right=pv2",
+                2,
+                tr,
+            )
+        }
     };
 
     let raw = serde_json::to_value(&proof).unwrap();

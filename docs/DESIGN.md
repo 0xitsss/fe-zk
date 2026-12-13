@@ -330,18 +330,20 @@ function is public, and neither value is an associated const, so an `impl Air` c
 `with (Columns<E> = VerifierColumns { .. })` runs the same `eval` at runtime and folds
 `acc * alpha + selector * constraint`. It reads `ctx.local(i)`, `ctx.next(i)` and
 `ctx.public_value(i)`. A configuration calls `static_assert(air_checked<MyAir>())`: widths and the public
-count match, and the computed chunk count is 1. Steps: (1) write the
+count match the constants, and the chunk count is `quotient_chunks_count` of the degree.
+`FriParams.quotient_chunks` must equal that count (`air_matches`). A power of two from 1 to 16 is
+accepted; degree 3 is 2 chunks, degree 4 or 5 is 4. The golden-section AIR (`fri/air_golden.fe`) is
+degree 4. Steps: (1) write the
 Rust AIR in `vectors/plonky3-stark/src/main.rs` and prove it (`--air`); (2) write the Fe `impl Air`; (3) run
 `fe-zk-gen plonky3 ... --air <name>` (add the module and type to `air_info` in `gen/fe-zk-gen/src/plonky3.rs` and to the `AIRS` table of `emit_fe.py`, its byte-identical twin); (4) run `fri_suite` on the fixture (copy
-`src/tests/fri_mul.fe`). Constraints are the only AIR-specific code: width enters the proof layout, the transcript,
-the Merkle leaf hash and the opening sums through `FriParams.width`, and `verify<A>` rejects a configuration whose width is
-not `A::WIDTH`. Fe monomorphises `verify<A>`, so `A::WIDTH` and `A::eval` are compile-time and there is no dispatch:
+`src/tests/fri_mul.fe`). Constraints are the only AIR-specific code: width and the chunk count enter the proof layout, the transcript,
+the Merkle leaf hash and the opening sums through `FriParams`, and `verify<A>` rejects a configuration whose width or chunk count is
+not the AIR's. Fe monomorphises `verify<A>`, so `A::WIDTH` and `A::eval` are compile-time and there is no dispatch:
 the secure Fibonacci verification costs 1,366,516 gas in the test runner after the generalisation, 1,349,487 before
-(+1.3 %, the loops over columns that replaced unrolled width-2 code, not the trait). Not supported: constraint degree
-above 2 (several quotient chunks; each contract `static_assert`s `air_checked<A>()`, which requires one chunk, and `verify` rejects any other count), preprocessed or permutation traces, zero-knowledge
-mode, other fields (the base-field arithmetic of the hot paths is KoalaBear-specific).
+(+1.3 %, the loops over columns that replaced unrolled width-2 code, not the trait). Not supported: preprocessed or permutation traces, zero-knowledge
+mode, other fields (the base-field arithmetic of the hot paths is KoalaBear-specific), and a chunk count outside `1..=16`.
 The proof is one flat `MemArray<u256>` whose layout (offsets are functions of the parameters) is documented at the top
-of `fri.fe`. Queries, fold rounds and Merkle levels are loops, so the code size does not depend on the configuration.
+of `fri.fe`. Queries, fold rounds and quotient chunks are loops in `fri/query.fe`, `fri/transcript.fe` and `fri/quotient.fe`; the entry point stays `fri.fe`. The code size does not depend on the configuration.
 `params_valid` bounds every shift and table index; `verify` rejects a proof whose length is not `proof_words(params, proof)`
 (the fixed part plus the Merkle sibling counts the proof declares).
 The secure module carries `static_assert(CONJECTURED_BITS >= 100)`.

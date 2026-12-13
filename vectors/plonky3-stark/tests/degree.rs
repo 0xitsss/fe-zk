@@ -157,6 +157,37 @@ impl<AB: AirBuilder> Air<AB> for MulAir {
     }
 }
 
+struct GoldenAir {}
+
+impl<F> BaseAir<F> for GoldenAir {
+    fn width(&self) -> usize {
+        3
+    }
+    fn num_public_values(&self) -> usize {
+        1
+    }
+}
+
+impl<AB: AirBuilder> Air<AB> for GoldenAir {
+    fn eval(&self, builder: &mut AB) {
+        let main = builder.main();
+        let local = main.current_slice();
+        let next = main.next_slice();
+        let x0 = local[0].clone();
+        let x1 = local[1].clone();
+        let x2 = local[2].clone();
+        let step0 = x1.clone() * x0.clone() - x0.clone() - AB::Expr::ONE;
+        let step1 = x2.clone() * x1.clone() - x1.clone() - AB::Expr::ONE;
+        builder.assert_zero(step0.clone());
+        builder.assert_zero(step1.clone());
+        builder.assert_zero(step0 * step1);
+        let pv0 = builder.public_values()[0].clone();
+        builder.when_transition().assert_eq(x1.clone(), next[0].clone());
+        builder.when_transition().assert_eq(x2, next[1].clone());
+        builder.when_first_row().assert_eq(x0, pv0);
+    }
+}
+
 struct CubicAir {}
 
 impl<F> BaseAir<F> for CubicAir {
@@ -307,6 +338,11 @@ fn symbolic_degree_matches_fe_table() {
     assert_eq!(constraint_degrees(&cubic), vec![3, 1]);
     assert_eq!(max_degree(&cubic), 3);
     assert_eq!(quotient_chunks(&cubic), 2);
+
+    let golden = GoldenAir {};
+    assert_eq!(constraint_degrees(&golden), vec![2, 2, 4, 1, 1, 2]);
+    assert_eq!(max_degree(&golden), 4);
+    assert_eq!(quotient_chunks(&golden), 4);
 
     let transition = TransitionAir {};
     assert_eq!(constraint_degrees(&transition), vec![1]);

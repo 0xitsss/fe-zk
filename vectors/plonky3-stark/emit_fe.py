@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Turn <dir>/{proof,config,vectors}.json into a Fe test fixture and a per-configuration module.
 
-Usage: emit_fe.py <dir> <fixture .fe> <config .fe> <name> [--vectors] [--min-bits N] [--air fib|mul]
+Usage: emit_fe.py <dir> <fixture .fe> <config .fe> <name> [--vectors] [--min-bits N] [--air fib|mul|golden]
 
   fixture .fe   the flat proof words (`<air>_proof()`), the public values and the Fiat-Shamir
                 challenges printed by Plonky3 (`TR_*`); with --vectors also the extension-field and
@@ -10,7 +10,7 @@ Usage: emit_fe.py <dir> <fixture .fe> <config .fe> <name> [--vectors] [--min-bit
                 `MAX_PROOF_WORDS`, `verify`.
                 With --min-bits N it also asserts at compile time that the conjectured soundness
                 (Plonky3's `log_blowup * num_queries + query_pow_bits`) is at least N.
-                The module always `static_assert`s `air_checked` (widths, public count, one chunk).
+                The module always `static_assert`s `air_checked` (widths, public count, chunk count).
 
 Only data is converted; no value is computed here except the proof length, which is asserted
 against the length of the emitted word list.
@@ -63,7 +63,11 @@ def ext_list(xs):
 
 
 # --air value -> (Fe module in verifier/fri, Fe type, constant prefix of the fixture)
-AIRS = {"fib": ("air_fib", "FibonacciAir", "FIB"), "mul": ("air_mul", "MulAir", "MUL")}
+AIRS = {
+    "fib": ("air_fib", "FibonacciAir", "FIB"),
+    "mul": ("air_mul", "MulAir", "MUL"),
+    "golden": ("air_golden", "GoldenAir", "GOLDEN"),
+}
 
 
 def main():
@@ -101,7 +105,9 @@ def main():
     op = proof["opening_proof"]
     assert proof["commitments"]["random"] is None
     assert ov["preprocessed_local"] is None and ov["preprocessed_next"] is None
-    assert ov["random"] is None and len(ov["quotient_chunks"]) == 1
+    kchunks = len(ov["quotient_chunks"])
+    assert ov["random"] is None and 1 <= kchunks <= 16 and kchunks & (kchunks - 1) == 0
+    assert log_n + kchunks.bit_length() - 1 <= 24
     assert proof["degree_bits"] == log_n
     # zero-bit grinding sites of this configuration: Plonky3 pins the witnesses to zero
     assert proof["ood_pow_witness"] == 0 and op["batch_pow_witness"] == 0
@@ -126,7 +132,9 @@ def main():
     words.append(hx(root(proof["commitments"]["quotient_chunks"])))
     exts(ov["trace_local"])
     exts(ov["trace_next"])
-    exts(ov["quotient_chunks"][0])
+    for chunk in ov["quotient_chunks"]:
+        assert len(chunk) == 4
+        exts(chunk)
     words.extend(hx(root(c)) for c in op["commit_phase_commits"])
     felts(op["commit_pow_witnesses"])
     exts(op["final_poly"])
@@ -137,10 +145,12 @@ def main():
         assert len(r["sibling_values"]) == nq
     for q in range(nq):
         tr_row, = ins[0]["opened_values"][q]
-        qu_row, = ins[1]["opened_values"][q]
-        assert len(tr_row) == width and len(qu_row) == 4
+        qu_mats = ins[1]["opened_values"][q]
+        assert len(tr_row) == width and len(qu_mats) == kchunks
         felts(tr_row)
-        felts(qu_row)
+        for qu_row in qu_mats:
+            assert len(qu_row) == 4
+            felts(qu_row)
         for r in op["commit_phase_openings"]:
             sib, = r["sibling_values"][q]
             exts([sib])
@@ -157,8 +167,8 @@ def main():
         words.extend(hx(h) for h in mp["sibling_hashes"])
 
     # proof length from the layout formula (must equal src/verifier/fri.fe `proof_words`)
-    qw = width + 4 + 4 * f
-    total = 18 + 8 * width + 2 * f + 4 * (1 << log_f) + 1 + nq * qw + (2 + f) + sum(counts)
+    qw = width + 4 * kchunks + 4 * f
+    total = 2 + 8 * width + 16 * kchunks + 2 * f + 4 * (1 << log_f) + 1 + nq * qw + (2 + f) + sum(counts)
     assert len(words) == total, (len(words), total)
     fixed = total - sum(counts)
     maxw = fixed + nq * (2 * lh + sum(lh - 1 - j for j in range(f)))
@@ -166,8 +176,8 @@ def main():
     # ---- transcript patterns (domain separators), checked against Plonky3's own seed elements
     seeds = vec["transcript"]["seeds"]
     labels = {
-        "stark": (b"p3-uni-stark", [log_n, log_n, width, 0, 0, 1, 1, 0]),
-        "pcs": (b"p3-fri-pcs", [2, 1, 2, 1, 1]),
+        "stark": (b"p3-uni-stark", [log_n, log_n, width, 0, 0, kchunks, 1, 0]),
+        "pcs": (b"p3-fri-pcs", [2, 1, 2, kchunks] + [1] * kchunks),
         "fri": (b"p3-fri", [log_b, 1] + [1] * f),
     }
     patterns = {}
@@ -198,6 +208,7 @@ def main():
     w("")
     w("pub const PARAMS: FriParams = FriParams {")
     w(f"    width: {width},")
+    w(f"    quotient_chunks: {kchunks},")
     w(f"    log_n: {log_n},")
     w(f"    log_blowup: {log_b},")
     w(f"    log_final: {log_f},")
@@ -217,7 +228,7 @@ def main():
     w(f"pub const CONJECTURED_BITS: u256 = {conj}")
     if min_bits is not None:
         w(f"static_assert(CONJECTURED_BITS >= {min_bits})")
-    w("/// Width, public count and one quotient chunk, computed from `eval`.")
+    w("/// Width, public count and quotient chunk count, computed from `eval`.")
     w(f"static_assert(air_checked<{air_ty}>())")
     w("")
     w("/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see")

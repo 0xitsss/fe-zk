@@ -17,7 +17,8 @@ vectors/cache/
 node_modules
 # Editors / OS
 .idea/
-.vscode/
+.vscode/*
+!.vscode/settings.json
 *.swp
 .DS_Store
 # Local env and secrets

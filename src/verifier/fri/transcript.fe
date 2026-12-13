@@ -1,0 +1,204 @@
+//! Fiat-Shamir replay (safety rule 5): the same observations as Plonky3 0.8
+//! `p3_uni_stark::verify`, `TwoAdicFriPcs::verify` and `p3_fri::verify_fri`.
+//! `fri.fe` re-exports `replay_transcript`.
+use core::ptr::MemArray
+use std::evm::crypto::mulmod
+use ingot::field::Field
+use ingot::field::ext::KoalaBearExt4
+use ingot::verifier::fri::arith::{KB_P, KB_TWO_ADIC_24, at, extw, kb, pow2_loop}
+use ingot::verifier::fri::challenger::Challenger
+use ingot::verifier::fri::layout::{
+    log_h,
+    num_folds,
+    off_commit_pow,
+    off_final_poly,
+    off_fri_commits,
+    off_query_pow,
+    off_trace_local,
+}
+use super::{Challenges, FriParams, public_values}
+
+type E = KoalaBearExt4
+
+/// Protocol names of the Plonky3 0.8 domain separators, as big-endian byte strings:
+/// `b"p3-uni-stark"` (12 bytes), `b"p3-fri-pcs"` (10), `b"p3-fri"` (6).
+const STARK_NAME: u256 = 0x70332d756e692d737461726b
+const PCS_NAME: u256 = 0x70332d6672692d706373
+const FRI_NAME: u256 = 0x70332d667269
+
+/// Replay the transcript exactly as `p3_uni_stark::verify` + `TwoAdicFriPcs::verify` +
+/// `p3_fri::verify_fri` do. Everything the prover sent is observed before the challenge
+/// that depends on it.
+pub fn replay_transcript(
+    _ c: FriParams,
+    _ p: MemArray<u256>,
+    _ public: MemArray<u256>,
+) -> Challenges {
+    var ch = Challenger::new()
+    // uni-stark domain separator (`StarkVerifierTranscript::new`, `StarkShape::domain_separator`):
+    // log_ext_degree = log_degree = degree_bits (zk off), main width, preprocessed width 0,
+    // periodic columns 0, quotient chunk count; then the flags "opens the next row" (main: yes,
+    // preprocessed: no). The chunk count is in this label, not in `stark_pattern`.
+    ch.observe_seed(
+        STARK_NAME,
+        12,
+        c.stark_pattern,
+        public_values(
+            [c.log_n, c.log_n, c.width, 0, 0, c.quotient_chunks, 1, 0],
+        ),
+    )
+    ch.observe_hash(at(p, 0))
+    var k: usize = 0
+    while k < public.len() {
+        ch.observe_felt(kb(public[k]))
+        k += 1
+    }
+    let alpha = ch.sample_ext()
+    ch.observe_hash(at(p, 1))
+    let zeta = ch.sample_ext()
+
+    // PCS domain separator (`PcsVerifierTranscript::new`, `PcsShape::domain_separator`): 2
+    // commitments; the trace commitment has 1 matrix opened at 2 points (zeta, zeta * g), the
+    // quotient commitment K matrices (one per chunk) each opened at 1 point. Label length is
+    // `4 + K`: `[2, 1, 2, K]` then `K` ones. For `K = 1` that is `[2, 1, 2, 1, 1]`.
+    let kch = c.quotient_chunks
+    var pcs_label = unsafe {
+        MemArray<u256>::new_uninit((4 + kch) as usize)
+    }
+    pcs_label[0] = 2
+    pcs_label[1] = 1
+    pcs_label[2] = 2
+    pcs_label[3] = kch
+    var t: u256 = 0
+    while t < kch {
+        pcs_label[(4 + t) as usize] = 1
+        t += 1
+    }
+    ch.observe_seed(PCS_NAME, 10, c.pcs_pattern, pcs_label)
+    // PCS: all claimed evaluations, in commitment / matrix / point order
+    // (trace_local, trace_next, quotient chunks are contiguous: 2 W + 4 K extension elements)
+    var i: u256 = 0
+    while i < 2 * c.width + 4 * kch {
+        ch.observe_ext(extw(p, off_trace_local() + 4 * i))
+        i += 1
+    }
+
+    // FRI: batching challenge (batch PoW 0 bits: no step), then the FRI domain separator
+    // (`VerifierTranscript::new`, `FriShape::domain_separator`: log_blowup, max_log_arity = 1,
+    // then log_arity = 1 per fold round), then per commit-phase round commit, (pow), beta
+    let fri_alpha = ch.sample_ext()
+    let nf = num_folds(c)
+    var fri_label = unsafe {
+        MemArray<u256>::new_uninit((2 + nf) as usize)
+    }
+    fri_label[0] = c.log_blowup
+    fri_label[1] = 1
+    var r: u256 = 0
+    while r < nf {
+        fri_label[(2 + r) as usize] = 1
+        r += 1
+    }
+    ch.observe_seed(FRI_NAME, 6, c.fri_pattern, fri_label)
+    // betas, indices and alpha_words live in memory arrays: `Challenges` is passed to every
+    // query check, and a by-value struct with inline arrays is copied on every call
+    var betas = unsafe {
+        MemArray<E>::new_uninit(num_folds(c) as usize)
+    }
+    var beta_words = unsafe {
+        MemArray<u256>::new_uninit((4 * num_folds(c)) as usize)
+    }
+    var pow_ok = true
+    let f = num_folds(c)
+    i = 0
+    while i < f {
+        ch.observe_hash(at(p, off_fri_commits(c) + i))
+        if !ch.check_witness(c.commit_pow_bits, kb(at(p, off_commit_pow(c) + i))) {
+            pow_ok = false
+        }
+        let beta = ch.sample_ext()
+        betas[i as usize] = beta
+        beta_words[(4 * i) as usize] = beta.coeff(0).to_canonical()
+        beta_words[(4 * i + 1) as usize] = beta.coeff(1).to_canonical()
+        beta_words[(4 * i + 2) as usize] = beta.coeff(2).to_canonical()
+        beta_words[(4 * i + 3) as usize] = beta.coeff(3).to_canonical()
+        i += 1
+    }
+    i = 0
+    while i < (1 << c.log_final) {
+        ch.observe_ext(extw(p, off_final_poly(c) + 4 * i))
+        i += 1
+    }
+    if !ch.check_witness(c.query_pow_bits, kb(at(p, off_query_pow(c)))) {
+        pow_ok = false
+    }
+    var indices = unsafe {
+        MemArray<u256>::new_uninit(c.num_queries as usize)
+    }
+    i = 0
+    while i < c.num_queries {
+        indices[i as usize] = ch.sample_bits(log_h(c))
+        i += 1
+    }
+    // Query-independent part of the reduced opening, computed once here instead of once per
+    // query: powers of fri_alpha and the claimed evaluations folded with them. Column order of
+    // the powers: trace_local (W), trace_next (W), then every quotient chunk (4 columns each,
+    // all opened at zeta).
+    let w = c.width
+    let np = 2 * w + 4 * c.quotient_chunks
+    var alpha_words = unsafe {
+        MemArray<u256>::new_uninit((4 * np) as usize)
+    }
+    var pw = E::one()
+    var claim_z = E::zero()
+    var claim_zn = E::zero()
+    i = 0
+    while i < np {
+        alpha_words[(4 * i) as usize] = pw.coeff(0).to_canonical()
+        alpha_words[(4 * i + 1) as usize] = pw.coeff(1).to_canonical()
+        alpha_words[(4 * i + 2) as usize] = pw.coeff(2).to_canonical()
+        alpha_words[(4 * i + 3) as usize] = pw.coeff(3).to_canonical()
+        // claimed evaluation of column i (the claims are contiguous: local, next, chunk)
+        let term = pw.mul(extw(p, off_trace_local() + 4 * i))
+        if i >= w && i < 2 * w {
+            claim_zn = claim_zn.add(term)
+        } else {
+            claim_z = claim_z.add(term)
+        }
+        pw = pw.mul(fri_alpha)
+        i += 1
+    }
+    // tables of the two-adic generators g_1 .. g_LH and their inverses, from the top:
+    // g_LH = g_24^(2^(24-LH)), g_{k-1} = g_k^2
+    let lh = log_h(c)
+    var gen_tab = unsafe {
+        MemArray<u256>::new_uninit(lh as usize)
+    }
+    var inv_tab = unsafe {
+        MemArray<u256>::new_uninit(lh as usize)
+    }
+    var g = pow2_loop(KB_TWO_ADIC_24, 24 - lh)
+    // g_LH has multiplicative order 2^LH and is nonzero: the inverse exists
+    var gi = kb(g).inv().unwrap().to_canonical()
+    i = lh
+    while i > 0 {
+        i -= 1
+        gen_tab[i as usize] = g
+        inv_tab[i as usize] = gi
+        g = mulmod(g, g, KB_P)
+        gi = mulmod(gi, gi, KB_P)
+    }
+    Challenges {
+        alpha,
+        zeta,
+        fri_alpha,
+        betas,
+        beta_words,
+        pow_ok,
+        indices,
+        alpha_words,
+        gen_tab,
+        inv_tab,
+        claim_z,
+        claim_zn,
+    }
+}

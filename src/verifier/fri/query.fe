@@ -1,0 +1,364 @@
+//! FRI query folding: one reduced opening, `num_folds` rounds, then the pruned Merkle
+//! multi-openings. `fri.fe` re-exports `check_query` and `check_queries`.
+use core::ptr::{MemArray, offset_bytes}
+use std::evm::crypto::mulmod
+use ingot::field::{Field, KoalaBear}
+use ingot::field::ext::KoalaBearExt4
+use ingot::verifier::fri::arith::{
+    KB_GENERATOR,
+    KB_P,
+    at,
+    kb,
+    leaf8,
+    noncanonical,
+    rd,
+    two_adic_generator,
+}
+use ingot::verifier::fri::domain::horner_final
+use ingot::verifier::fri::layout::{
+    log_h,
+    mp_levels,
+    num_folds,
+    num_multiproofs,
+    off_final_poly,
+    off_fri_commits,
+    off_mp_counts,
+    off_mp_hashes,
+    q_fold_sibling,
+    q_quotient_row,
+    query_base,
+    query_words,
+    quotient_row_words,
+}
+use ingot::verifier::fri::merkle::{RowHasher, load, verify_pruned}
+use super::{Challenges, FriParams, params_valid}
+
+type E = KoalaBearExt4
+
+/// `1/2 mod p = (p + 1) / 2`.
+const HALF: u256 = 0x3f800001
+
+/// `p3_fri::verify_fri::open_input` for one query: hash both opened input rows into `leaves`
+/// (the Merkle multi-openings are checked for all queries at once by `check_queries`) and
+/// combine the opened values into the reduced opening
+/// `sum alpha^k (f_k(z) - f_k(x)) / (z - x)`, over the trace (points zeta and zeta*g) and
+/// the quotient chunks (point zeta). `None` if an opened word is non-canonical or `z == x`.
+///
+/// One pass over the opened trace row (`W` words) and one over the quotient rows (`4 K` words,
+/// every chunk of the one quotient commitment, concatenated into one leaf) does the range check,
+/// the leaf hash and the dot products with the powers of `fri_alpha`.
+/// Unchecked arithmetic (safety rule 7): every opened word `v` is flagged into `bad` by
+/// `noncanonical` and a query with `bad != 0` returns `None` before any sum is used; for
+/// canonical `v < p < 2^31` and `alpha` coefficients `< p`, each product is `< 2^62` and each lane
+/// sums at most `W + 4 K <= 128` products, `< 2^69`, no overflow of `u256`. (For a non-canonical
+/// `v` the sums are garbage or wrap, but they are discarded.) All indices are inside the asserted
+/// ranges: the row `base .. base + W`, the quotient rows `qr .. qr + 4 K` and the `4 (2 W + 4 K)`
+/// alpha words.
+#[arithmetic(unchecked)]
+fn open_input(
+    _ c: FriParams,
+    _ p: MemArray<u256>,
+    _ ch: Challenges,
+    _ q: u256,
+    _ x: KoalaBear,
+    _ leaves: mut MemArray<u256>,
+) -> Option<E> {
+    let base = query_base(c, q)
+    let index = load(ch.indices, q)
+    let w = c.width
+    let qwords = quotient_row_words(c)
+    let qr = base + q_quotient_row(c)
+    assert(base + w <= (p.len() as u256))
+    assert(qr + qwords <= (p.len() as u256))
+    assert(4 * (2 * w + qwords) <= (ch.alpha_words.len() as u256))
+    let pb = p.ptr()
+    let ab = ch.alpha_words.ptr()
+    var bad: u256 = 0
+    // trace commitment: one matrix, width W, 2^LH rows. Sz lanes: columns opened at zeta (trace
+    // local weights `alpha^k`, then every quotient chunk `alpha^(2W+i)`); Szn lanes: trace_next
+    // (weights `alpha^(W+k)`).
+    var h = RowHasher::new()
+    var s0: u256 = 0
+    var s1: u256 = 0
+    var s2: u256 = 0
+    var s3: u256 = 0
+    var n0: u256 = 0
+    var n1: u256 = 0
+    var n2: u256 = 0
+    var n3: u256 = 0
+    var k: u256 = 0
+    while k < w {
+        let v = rd(pb, base + k)
+        bad = bad | noncanonical(v)
+        h.felt_canonical(v)
+        let ls = 4 * k
+        let ln = 4 * (w + k)
+        s0 += rd(ab, ls) * v
+        s1 += rd(ab, ls + 1) * v
+        s2 += rd(ab, ls + 2) * v
+        s3 += rd(ab, ls + 3) * v
+        n0 += rd(ab, ln) * v
+        n1 += rd(ab, ln + 1) * v
+        n2 += rd(ab, ln + 2) * v
+        n3 += rd(ab, ln + 3) * v
+        k += 1
+    }
+    // quotient commitment: K matrices of width 4, same height, one flattened leaf
+    var hq = RowHasher::new()
+    k = 0
+    while k < qwords {
+        let v = rd(pb, qr + k)
+        bad = bad | noncanonical(v)
+        hq.felt_canonical(v)
+        let lq = 4 * (2 * w + k)
+        s0 += rd(ab, lq) * v
+        s1 += rd(ab, lq + 1) * v
+        s2 += rd(ab, lq + 2) * v
+        s3 += rd(ab, lq + 3) * v
+        k += 1
+    }
+    // A non-canonical word rejects the query before any of the values is used (the range check
+    // of `proof_is_canonical`, done per query: see there).
+    if bad != 0 {
+        return Option::None
+    }
+    // leaf digests for the two input multi-openings (checked by `check_queries`)
+    leaves[q as usize] = h.finish()
+    leaves[(c.num_queries + q) as usize] = hq.finish()
+
+    // sum_k a^k (f_k(z_k) - f_k(x)) / (z_k - x) = (claim_z - Sz) / (zeta - x)
+    //                                            + (claim_zn - Szn) / (zeta*g - x)
+    // with Sz = sum a^k f_k(x) over the columns opened at zeta (trace_local, quotient chunks),
+    // Szn over trace_next; the f_k(x) are the base-field openings of this query.
+    let sz = E::new(
+        KoalaBear::reduce(s0),
+        KoalaBear::reduce(s1),
+        KoalaBear::reduce(s2),
+        KoalaBear::reduce(s3),
+    )
+    let szn = E::new(
+        KoalaBear::reduce(n0),
+        KoalaBear::reduce(n1),
+        KoalaBear::reduce(n2),
+        KoalaBear::reduce(n3),
+    )
+    let zeta = ch.zeta
+    let zeta_next = zeta.scale(two_adic_generator(c.log_n))
+    let x_ext = E::from_base(x)
+    let d0 = zeta.sub(x_ext)
+    let d1 = zeta_next.sub(x_ext)
+    // one inversion for both denominators: 1/d0 = d1 / (d0 d1), 1/d1 = d0 / (d0 d1);
+    // `None` when either is zero (x == zeta or x == zeta*g), as before.
+    let inv_d = match d0.mul(d1).inv() {
+        Option::Some(v) => v,
+        Option::None => {
+            return Option::None
+        },
+    }
+    let n0 = ch.claim_z.sub(sz).mul(d1)
+    let n1 = ch.claim_zn.sub(szn).mul(d0)
+    Option::Some(n0.add(n1).mul(inv_d))
+}
+
+/// `p3_fri::verify_fri::fold_query` for one query: open the inputs, fold `num_folds` times,
+/// compare with the final polynomial. The Merkle leaves of the query (inputs and every fold
+/// round) are written to `leaves` (`leaves[k * num_queries + q]` for multi-opening `k`); the
+/// openings themselves are checked for all queries at once by `check_queries`.
+///
+/// Unchecked arithmetic (safety rule 7), with these bounds. Parameters: `params_valid(c)` is
+/// tested first, so every loop counter, shift, offset and `lh`, `j`, `4 * j` is below `2^32`
+/// and `lh - 1 - j >= 0` (`j < num_folds <= lh - 1`). Field values: `y, y_inv, den_inv, s`,
+/// the lanes `f_k`, `e0_k`, `e1_k` and the beta words are canonical (`< p < 2^31`; the siblings
+/// are checked into `bad`, and a query with `bad != 0` returns `false` before the final
+/// comparison; the beta words come from `sample_ext`). Then `d_k = e1_k + p - e0_k < 2p`,
+/// `b0 = beta_0 + p - s < 2p`, `b_k < p`, each product `< 4 p^2 < 2^64`, and the sums above
+/// consist of at most 10 products, `< 2^68`; `(sum % p) * den_inv < 2^62`; adding `e0_k < 2^31`
+/// stays far below `2^256`.
+#[arithmetic(unchecked)]
+pub fn check_query(
+    _ c: FriParams,
+    _ p: MemArray<u256>,
+    _ ch: Challenges,
+    _ q: u256,
+    _ leaves: mut MemArray<u256>,
+) -> bool {
+    if !params_valid(c) {
+        return false
+    }
+    let base = query_base(c, q)
+    let index = load(ch.indices, q)
+    let lh = log_h(c)
+    // the whole query record and the commit-phase commitments lie inside the proof: the reads
+    // below use `rd` (no per-word bounds check) on offsets inside these two ranges
+    assert(base + query_words(c) <= (p.len() as u256))
+    assert(
+        (2 + num_folds(c)) * c.num_queries <= (leaves.len() as u256),
+    )
+    let pb = p.ptr()
+    // y0 = g_{LH}^{rev(index)}. Bit i of `index` contributes g_{LH}^(2^(LH-1-i)) = g_{i+1},
+    // so y0 is the product of the table entries of the set bits (no bit reversal, no pow); the
+    // same loop builds y0^-1 from the inverse table. The coset shift: x = GENERATOR * y0.
+    assert(
+        lh <= (ch.gen_tab.len() as u256) && lh <= (ch.inv_tab.len() as u256),
+    )
+    let gb = ch.gen_tab.ptr()
+    let ib = ch.inv_tab.ptr()
+    var y0: u256 = 1
+    var y0_inv: u256 = 1
+    var bits = index
+    var i: u256 = 0
+    while i < lh {
+        if bits & 1 == 1 {
+            y0 = mulmod(y0, unsafe { *offset_bytes(gb, i * 32) }, KB_P)
+            y0_inv = mulmod(y0_inv, unsafe { *offset_bytes(ib, i * 32) }, KB_P)
+        }
+        bits = bits >> 1
+        i += 1
+    }
+    let y0k = kb(y0)
+    let x = kb(KB_GENERATOR).mul(y0k)
+    let first = match open_input(c, p, ch, q, x, mut leaves) {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    // The folded value is carried as 4 canonical lanes (`u256` locals `< p`) through the fold
+    // rounds: the base-field products below are `mulmod`-free raw arithmetic with the bounds
+    // stated at `fold_step`, and the proof's own words are read raw and range-checked into
+    // `bad` (OR of `noncanonical` flags, tested after the loop).
+    var f0 = first.coeff(0).to_canonical()
+    var f1 = first.coeff(1).to_canonical()
+    var f2 = first.coeff(2).to_canonical()
+    var f3 = first.coeff(3).to_canonical()
+    var bad: u256 = 0
+    // y_j = y0^(2^j) = g_{LH}^{rev(idx_j)} (idx_j = index >> j) because shifting the index
+    // squares the point, and the fold point of round j is s_j = (-1)^(idx_j & 1) y_j (the
+    // lowest bit of idx_j is the top exponent bit and g^(2^(LH-1)) = -1). Hence no `pow` or bit
+    // reversal per round, and 1/(-2 s_j) comes from y0^-1 (squared each round) instead of one
+    // inversion per round.
+    var y: u256 = y0
+    var y_inv: u256 = y0_inv
+    var idx = index
+    let nq = c.num_queries
+    var j: u256 = 0
+    let sib_base = base + q_fold_sibling(c)
+    while j < num_folds(c) {
+        let sb = sib_base + 4 * j
+        let t0 = rd(pb, sb)
+        let t1 = rd(pb, sb + 1)
+        let t2 = rd(pb, sb + 2)
+        let t3 = rd(pb, sb + 3)
+        bad = bad | noncanonical(t0) | noncanonical(t1) | noncanonical(t2) | noncanonical(t3)
+        // (e0, e1) = (folded, sibling) in index order
+        let odd = idx & 1 == 1
+        var leaf: u256 = 0
+        if odd {
+            leaf = leaf8(t0, t1, t2, t3, f0, f1, f2, f3)
+        } else {
+            leaf = leaf8(f0, f1, f2, f3, t0, t1, t2, t3)
+        }
+        idx = idx >> 1
+        // leaf of round j at row `idx` of the folded codeword (checked by `check_queries`)
+        leaves[((2 + j) * nq + q) as usize] = leaf
+        // TwoAdicFriFolding::fold_row: xs = [s, -s], s = (-1)^odd y_j;
+        // folded = e0 + (beta - s) (e1 - e0) / (-2 s)
+        // 1/(-2 s) = (-1)^(odd+1) * (1/2) * y_j^-1
+        let half_inv = mulmod(HALF, y_inv, KB_P)
+        var s = y
+        var den_inv = KB_P - half_inv
+        var e00 = f0
+        var e01 = f1
+        var e02 = f2
+        var e03 = f3
+        var e10 = t0
+        var e11 = t1
+        var e12 = t2
+        var e13 = t3
+        if odd {
+            s = KB_P - y
+            den_inv = half_inv
+            e00 = t0
+            e01 = t1
+            e02 = t2
+            e03 = t3
+            e10 = f0
+            e11 = f1
+            e12 = f2
+            e13 = f3
+        }
+        // e1 - e0 and beta - s as lanes: d_k < 2p, t_k < 2p (bounds at the function head)
+        let d0 = e10 + KB_P - e00
+        let d1 = e11 + KB_P - e01
+        let d2 = e12 + KB_P - e02
+        let d3 = e13 + KB_P - e03
+        let bw = 4 * j
+        let b0 = load(ch.beta_words, bw) + KB_P - s
+        let b1 = load(ch.beta_words, bw + 1)
+        let b2 = load(ch.beta_words, bw + 2)
+        let b3 = load(ch.beta_words, bw + 3)
+        // (beta - s)(e1 - e0) in F[x]/(x^4 - 3), then * den_inv, then + e0
+        f0 = (e00 + ((b0 * d0 + 3 * (b1 * d3 + b2 * d2 + b3 * d1)) % KB_P) * den_inv) % KB_P
+        f1 = (e01 + ((b0 * d1 + b1 * d0 + 3 * (b2 * d3 + b3 * d2)) % KB_P) * den_inv) % KB_P
+        f2 = (e02 + ((b0 * d2 + b1 * d1 + b2 * d0 + 3 * (b3 * d3)) % KB_P) * den_inv) % KB_P
+        f3 = (e03 + ((b0 * d3 + b1 * d2 + b2 * d1 + b3 * d0) % KB_P) * den_inv) % KB_P
+        y = mulmod(y, y, KB_P)
+        y_inv = mulmod(y_inv, y_inv, KB_P)
+        j += 1
+    }
+    if bad != 0 { return false }
+    // final polynomial (2^log_final coefficients, Horner) at x = g_{LH}^{rev(idx, LH)} = y_F
+    horner_final(p, off_final_poly(c), 1 << c.log_final, y, f0, f1, f2, f3)
+}
+
+/// Every query (`check_query`), then the `2 + F` pruned Merkle multi-openings over the leaves
+/// the queries produced (`merkle::verify_pruned`): the trace and quotient commitments at the
+/// query indices, fold round `j` at `index >> (j + 1)` against `fri_commits[j]`. `p` must have
+/// passed the `proof_words` length check.
+pub fn check_queries(_ c: FriParams, _ p: MemArray<u256>, _ ch: Challenges) -> bool {
+    if !params_valid(c) {
+        return false
+    }
+    let nq = c.num_queries
+    let nm = num_multiproofs(c)
+    var leaves = unsafe {
+        MemArray<u256>::new_uninit((nm * nq) as usize)
+    }
+    var q: u256 = 0
+    while q < nq {
+        if !check_query(c, p, ch, q, mut leaves) {
+            return false
+        }
+        q += 1
+    }
+    var off = off_mp_hashes(c)
+    var k: u256 = 0
+    while k < nm {
+        let count = at(p, off_mp_counts(c) + k)
+        var root: u256 = 0
+        var shift: u256 = 0
+        if k < 2 {
+            root = at(p, k)
+        } else {
+            root = at(p, off_fri_commits(c) + k - 2)
+            shift = k - 1
+        }
+        if !verify_pruned(
+            root,
+            leaves,
+            k * nq,
+            ch.indices,
+            shift,
+            nq,
+            mp_levels(c, k),
+            p,
+            off,
+            count,
+        ) {
+            return false
+        }
+        off += count
+        k += 1
+    }
+    true
+}

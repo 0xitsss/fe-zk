@@ -6,7 +6,9 @@ use ingot::field::ext::{Expr, KoalaBearExt4}
 use ingot::verifier::fri::{FriParams, air_checked, air_matches}
 use ingot::verifier::fri::air::{Air, Columns, Degree, Sym, SymColumns, VerifierColumns}
 use ingot::verifier::fri::air_fib::{FibonacciAir, fib_symbolic}
+use ingot::verifier::fri::air_golden::{GoldenAir, golden_symbolic}
 use ingot::verifier::fri::air_mul::{MulAir, mul_symbolic}
+use ingot::verifier::fri::quotient_chunk_shift
 
 const P: u256 = 0x7f000001
 
@@ -497,7 +499,27 @@ static_assert(at(mul(), 3) == 1)
 static_assert(at(mul(), 4) == 2)
 static_assert(air_checked<MulAir>())
 
-/// Cubic constraint plus a linear transition. `air_matches` rejects degree 3.
+const fn gshift(_ log_n: u256, _ chunks: u256, _ i: u256) -> u256 {
+    quotient_chunk_shift(log_n, chunks, i)
+}
+
+static_assert(gshift(4, 1, 0) == 3)
+static_assert(gshift(4, 4, 0) == 3)
+static_assert(gshift(4, 4, 1) == 383718089)
+static_assert(gshift(4, 4, 2) == 511365267)
+static_assert(gshift(4, 4, 3) == 803381651)
+
+static_assert(golden_symbolic().degree() == 4)
+static_assert(golden_symbolic().constraint_count() == 6)
+static_assert(at(golden_symbolic(), 0) == 2)
+static_assert(at(golden_symbolic(), 1) == 2)
+static_assert(at(golden_symbolic(), 2) == 4)
+static_assert(at(golden_symbolic(), 3) == 1)
+static_assert(at(golden_symbolic(), 4) == 1)
+static_assert(at(golden_symbolic(), 5) == 2)
+static_assert(air_checked<GoldenAir>())
+
+/// Cubic constraint plus a linear transition. Degree 3 is two quotient chunks.
 struct CubicAir {}
 
 const fn cubic_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
@@ -585,9 +607,10 @@ static_assert(empty_symbolic().degree() == 0)
 static_assert(empty_symbolic().constraint_count() == 0)
 static_assert(air_checked<EmptyAir>())
 
-fn params(_ width: u256) -> FriParams {
+fn params_chunks(_ width: u256, _ chunks: u256) -> FriParams {
     FriParams {
         width,
+        quotient_chunks: chunks,
         log_n: 3,
         log_blowup: 1,
         log_final: 1,
@@ -598,6 +621,10 @@ fn params(_ width: u256) -> FriParams {
         pcs_pattern: 0,
         fri_pattern: 0,
     }
+}
+
+fn params(_ width: u256) -> FriParams {
+    params_chunks(width, 1)
 }
 
 #[test]
@@ -613,10 +640,13 @@ fn symbolic_degree_matches_constraint_vector() {
     assert(cubic_symbolic().degree() == 3)
     assert(transition_symbolic().degree() == 1)
     assert(empty_symbolic().degree() == 0)
-    // degree 0 and degree above 2 stay rejected; the symbolic run still happens
+    // degree 0 stays rejected; a chunk count other than the one `eval` computes stays rejected
     assert(air_matches<FibonacciAir>(params(2)))
     assert(!air_matches<FibonacciAir>(params(1)))
     assert(air_matches<MulAir>(params(6)))
+    assert(air_matches<GoldenAir>(params_chunks(3, 4)))
+    assert(!air_matches<GoldenAir>(params(3)))
+    assert(air_matches<CubicAir>(params_chunks(1, 2)))
     assert(!air_matches<CubicAir>(params(1)))
     assert(air_matches<TransitionAir>(params(1)))
     assert(!air_matches<EmptyAir>(params(1)))
