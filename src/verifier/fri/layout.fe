@@ -1,0 +1,201 @@
+//! Proof layout and canonical encoding (safety rule 1 for the header and the per-query words).
+//! Every name here is re-exported from `fri.fe`.
+use core::ptr::MemArray
+use ingot::verifier::fri::arith::{KB_P, at, words_canonical}
+use ingot::verifier::fri::merkle::load
+use super::FriParams
+
+pub fn log_h(_ c: FriParams) -> u256 {
+    c.log_n + c.log_blowup
+}
+
+pub fn num_folds(_ c: FriParams) -> u256 {
+    c.log_n - c.log_final
+}
+
+pub fn off_trace_local() -> u256 {
+    2
+}
+
+pub fn off_trace_next(_ c: FriParams) -> u256 {
+    2 + 4 * c.width
+}
+
+pub fn off_quotient_chunk(_ c: FriParams) -> u256 {
+    2 + 8 * c.width
+}
+
+/// Base-field columns of every quotient chunk in one query row: `4 * K`.
+pub fn quotient_row_words(_ c: FriParams) -> u256 {
+    4 * c.quotient_chunks
+}
+
+/// Words of the out-of-domain quotient openings: each of those columns is an extension element.
+pub fn quotient_claim_words(_ c: FriParams) -> u256 {
+    4 * quotient_row_words(c)
+}
+
+pub fn off_fri_commits(_ c: FriParams) -> u256 {
+    off_quotient_chunk(c) + quotient_claim_words(c)
+}
+
+pub fn off_commit_pow(_ c: FriParams) -> u256 {
+    off_fri_commits(c) + num_folds(c)
+}
+
+pub fn off_final_poly(_ c: FriParams) -> u256 {
+    off_fri_commits(c) + 2 * num_folds(c)
+}
+
+pub fn off_query_pow(_ c: FriParams) -> u256 {
+    off_final_poly(c) + 4 * (1 << c.log_final)
+}
+
+pub fn off_queries(_ c: FriParams) -> u256 {
+    off_query_pow(c) + 1
+}
+
+/// Offsets inside one query record (relative to its start).
+pub fn q_trace_row() -> u256 {
+    0
+}
+
+pub fn q_quotient_row(_ c: FriParams) -> u256 {
+    c.width
+}
+
+pub fn q_fold_sibling(_ c: FriParams) -> u256 {
+    c.width + quotient_row_words(c)
+}
+
+pub fn query_words(_ c: FriParams) -> u256 {
+    c.width + quotient_row_words(c) + 4 * num_folds(c)
+}
+
+pub fn query_base(_ c: FriParams, _ q: u256) -> u256 {
+    off_queries(c) + q * query_words(c)
+}
+
+/// Number of Merkle multi-openings: the trace and quotient commitments, then one per fold round.
+pub fn num_multiproofs(_ c: FriParams) -> u256 {
+    2 + num_folds(c)
+}
+
+/// The `2 + F` sibling counts of the pruned Merkle multi-openings.
+pub fn off_mp_counts(_ c: FriParams) -> u256 {
+    off_queries(c) + c.num_queries * query_words(c)
+}
+
+/// Start of the concatenated sibling hashes of all multi-openings.
+pub fn off_mp_hashes(_ c: FriParams) -> u256 {
+    off_mp_counts(c) + num_multiproofs(c)
+}
+
+/// Tree depth of multi-opening `k`: `LH` for the two input commitments, `LH - 1 - j` for round `j`.
+pub fn mp_levels(_ c: FriParams, _ k: u256) -> u256 {
+    if k < 2 {
+        log_h(c)
+    } else {
+        log_h(c) - 1 - (k - 2)
+    }
+}
+
+/// Upper bound of a sibling count: one sibling per query and level (no pruning at all).
+pub fn mp_max(_ c: FriParams, _ k: u256) -> u256 {
+    c.num_queries * mp_levels(c, k)
+}
+
+/// Length of the proof `p` for `c`: the fixed part plus the sibling counts it declares. A count
+/// above `mp_max` (or a proof too short to hold the counts) gives 0, which no proof matches.
+pub fn proof_words(_ c: FriParams, _ p: MemArray<u256>) -> u256 {
+    let fixed = off_mp_hashes(c)
+    if (p.len() as u256) < fixed {
+        return 0
+    }
+    var total = fixed
+    var k: u256 = 0
+    while k < num_multiproofs(c) {
+        let n = load(p, off_mp_counts(c) + k)
+        if n > mp_max(c, k) {
+            return 0
+        }
+        total += n
+        k += 1
+    }
+    total
+}
+
+/// Offset of the first sibling hash of multi-opening `k` (`p` must have passed `proof_words`).
+pub fn mp_off(_ c: FriParams, _ p: MemArray<u256>, _ k: u256) -> u256 {
+    var off = off_mp_hashes(c)
+    var i: u256 = 0
+    while i < k {
+        off += load(p, off_mp_counts(c) + i)
+        i += 1
+    }
+    off
+}
+
+/// Every base-field element in the proof and the public values is `< p`. Commitments and
+/// Merkle siblings are 32-byte strings and need no range check.
+///
+/// `verify` runs only `proof_header_is_canonical` up front (the parts every query shares) and
+/// leaves the per-query rows and fold siblings to `check_query`, which range-checks exactly the
+/// words it reads and rejects the query otherwise; a proof is accepted only if every query
+/// passes, so the verdict is the same as with this full pre-check, at one pass over fewer words.
+pub fn proof_is_canonical(_ c: FriParams, _ p: MemArray<u256>, _ public: MemArray<u256>) -> bool {
+    if !proof_header_is_canonical(c, p, public) {
+        return false
+    }
+    let f = num_folds(c)
+    var ok = true
+    var q: u256 = 0
+    while q < c.num_queries {
+        let base = query_base(c, q)
+        ok = ok && words_canonical(p, base + q_trace_row(), c.width)
+        ok = ok && words_canonical(p, base + q_quotient_row(c), quotient_row_words(c))
+        ok = ok && words_canonical(p, base + q_fold_sibling(c), 4 * f)
+        q += 1
+    }
+    ok
+}
+
+/// The query-independent part of `proof_is_canonical`: public values, claimed evaluations,
+/// proof-of-work witnesses, final polynomial.
+pub fn proof_header_is_canonical(
+    _ c: FriParams,
+    _ p: MemArray<u256>,
+    _ public: MemArray<u256>,
+) -> bool {
+    var ok = true
+    var k: usize = 0
+    while k < public.len() {
+        ok = ok && public[k] < KB_P
+        k += 1
+    }
+    // trace_local, trace_next, quotient chunks: 8 W + 16 K contiguous words
+    ok = ok && words_canonical(
+            p,
+            off_trace_local(),
+            8 * c.width + quotient_claim_words(c),
+        )
+    let f = num_folds(c)
+    // With zero proof-of-work bits the witness is unread; Plonky3 0.8 rejects a nonzero one
+    // (`check_canonical_pow_witnesses`), so a proof has one encoding.
+    var i: u256 = 0
+    while i < f {
+        let wit = at(p, off_commit_pow(c) + i)
+        ok = ok && wit < KB_P
+        if c.commit_pow_bits == 0 {
+            ok = ok && wit == 0
+        }
+        i += 1
+    }
+    ok = ok && words_canonical(p, off_final_poly(c), 4 * (1 << c.log_final))
+    let qpow = at(p, off_query_pow(c))
+    // Plonky3 0.8 `check_canonical_pow_witnesses`: a zero-bit witness must be zero
+    if c.query_pow_bits == 0 {
+        ok = ok && qpow == 0
+    }
+    ok && qpow < KB_P
+}

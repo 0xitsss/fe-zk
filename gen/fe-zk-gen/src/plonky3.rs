@@ -8,7 +8,7 @@
 //!
 //! Only data is converted. Every shape assumption of the Fe verifier (`src/verifier/fri.fe`) is
 //! checked and reported as an error instead of emitting a verifier for another shape: no
-//! randomization or preprocessed trace, one quotient chunk, Merkle cap height 0, zero-bit batch
+//! randomization or preprocessed trace, quotient chunk count a power of two in 1..=16, Merkle cap height 0, zero-bit batch
 //! and out-of-domain grinding with zero witnesses, the domain-separator seeds Plonky3 printed
 //! must be the ones the Fe verifier rebuilds from the configuration and the pattern hashes.
 
@@ -25,7 +25,7 @@ pub struct Plonky3EmitOptions {
     pub dir: String,
     /// Configuration name (`demo`, `secure`, ...), only used in comments.
     pub name: String,
-    /// `fib` or `mul`: the AIR of `src/verifier/fri/air_*.fe`.
+    /// `fib`, `mul` or `golden`: the AIR of `src/verifier/fri/air_*.fe`.
     pub air: String,
     /// Emit the extension-field and challenger vectors into the fixture.
     pub vectors: bool,
@@ -142,7 +142,8 @@ fn air_info(air: &str) -> R<(&'static str, &'static str, &'static str)> {
     match air {
         "fib" => Ok(("air_fib", "FibonacciAir", "FIB")),
         "mul" => Ok(("air_mul", "MulAir", "MUL")),
-        _ => Err(format!("unknown AIR `{air}` (fib, mul)")),
+        "golden" => Ok(("air_golden", "GoldenAir", "GOLDEN")),
+        _ => Err(format!("unknown AIR `{air}` (fib, mul, golden)")),
     }
 }
 
@@ -173,7 +174,12 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
         "preprocessed traces are not supported",
     )?;
     let qc = arr(get(ov, "quotient_chunks")?)?;
-    ensure(get(ov, "random")?.is_null() && qc.len() == 1, "exactly one quotient chunk is supported")?;
+    let kch = qc.len() as u64;
+    ensure(
+        get(ov, "random")?.is_null() && (1..=16).contains(&kch) && kch.is_power_of_two(),
+        "quotient chunk count must be a power of two in 1..=16",
+    )?;
+    ensure(log_n + kch.trailing_zeros() as u64 <= 24, "quotient domain exceeds the two-adic generator table")?;
     ensure(u(get(proof, "degree_bits")?)? == log_n, "degree_bits does not match the configuration")?;
     ensure(
         u(get(proof, "ood_pow_witness")?)? == 0 && u(get(op, "batch_pow_witness")?)? == 0,
@@ -210,7 +216,11 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     words.push(root(get(coms, "quotient_chunks")?)?);
     exts(&mut words, arr(get(ov, "trace_local")?)?)?;
     exts(&mut words, arr(get(ov, "trace_next")?)?)?;
-    exts(&mut words, arr(&qc[0])?)?;
+    for chunk in qc {
+        let chunk = arr(chunk)?;
+        ensure(chunk.len() == 4, "quotient chunk is not 4 extension coefficients")?;
+        exts(&mut words, &chunk)?;
+    }
     for c in commits {
         words.push(root(c)?);
     }
@@ -230,13 +240,14 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     };
     for q in 0..nq as usize {
         let tr_row = one(&arr(get(&ins[0], "opened_values")?)?[q])?;
-        let qu_row = one(&arr(get(&ins[1], "opened_values")?)?[q])?;
-        ensure(
-            arr(&tr_row)?.len() as u64 == width && arr(&qu_row)?.len() == 4,
-            "opened row width does not match the configuration",
-        )?;
+        let qu_mats = arr(&arr(get(&ins[1], "opened_values")?)?[q])?;
+        ensure(arr(&tr_row)?.len() as u64 == width, "opened trace row width does not match the configuration")?;
+        ensure(qu_mats.len() as u64 == kch, "opened quotient matrices do not match the chunk count")?;
         felts(&mut words, arr(&tr_row)?)?;
-        felts(&mut words, arr(&qu_row)?)?;
+        for row in qu_mats {
+            ensure(arr(row)?.len() == 4, "opened quotient row is not 4 columns")?;
+            felts(&mut words, arr(row)?)?;
+        }
         for r in cpo {
             let sib = one(&arr(get(r, "sibling_values")?)?[q])?;
             exts(&mut words, std::slice::from_ref(&sib))?;
@@ -262,9 +273,9 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     }
 
     // proof length from the layout formula (must equal src/verifier/fri.fe `proof_words`)
-    let qw = width + 4 + 4 * f;
+    let qw = width + 4 * kch + 4 * f;
     let sum_counts: u64 = counts.iter().sum();
-    let total = 18 + 8 * width + 2 * f + 4 * (1 << log_f) + 1 + nq * qw + (2 + f) + sum_counts;
+    let total = 2 + 8 * width + 16 * kch + 2 * f + 4 * (1 << log_f) + 1 + nq * qw + (2 + f) + sum_counts;
     ensure(words.len() as u64 == total, "proof length does not match the layout")?;
     let fixed = total - sum_counts;
     let maxw = fixed + nq * (2 * lh + (0..f).map(|j| lh - 1 - j).sum::<u64>());
@@ -273,9 +284,11 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     let seeds = get(get(vec, "transcript")?, "seeds")?;
     let mut fri_label = vec![log_b, 1];
     fri_label.extend(std::iter::repeat(1).take(f as usize));
+    let mut pcs_label = vec![2, 1, 2, kch];
+    pcs_label.extend(std::iter::repeat(1).take(kch as usize));
     let labels: [(&str, &[u8], Vec<u64>); 3] = [
-        ("stark", b"p3-uni-stark", vec![log_n, log_n, width, 0, 0, 1, 1, 0]),
-        ("pcs", b"p3-fri-pcs", vec![2, 1, 2, 1, 1]),
+        ("stark", b"p3-uni-stark", vec![log_n, log_n, width, 0, 0, kch, 1, 0]),
+        ("pcs", b"p3-fri-pcs", pcs_label),
         ("fri", b"p3-fri", fri_label),
     ];
     let mut patterns = vec![];
@@ -322,6 +335,7 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     l(w, "");
     l(w, "pub const PARAMS: FriParams = FriParams {");
     l(w, &format!("    width: {width},"));
+    l(w, &format!("    quotient_chunks: {kch},"));
     l(w, &format!("    log_n: {log_n},"));
     l(w, &format!("    log_blowup: {log_b},"));
     l(w, &format!("    log_final: {log_f},"));
@@ -342,7 +356,7 @@ pub fn emit_plonky3(proof: &Value, cfg: &Value, vec: &Value, o: &Plonky3EmitOpti
     if let Some(m) = o.min_bits {
         l(w, &format!("static_assert(CONJECTURED_BITS >= {m})"));
     }
-    l(w, "/// Width, public count and one quotient chunk, computed from `eval`.");
+    l(w, "/// Width, public count and quotient chunk count, computed from `eval`.");
     l(w, &format!("static_assert(air_checked<{air_ty}>())"));
     l(w, "");
     l(w, "/// `proof` is `proof_words(PARAMS, proof)` words, at most `MAX_PROOF_WORDS` (`MemArray`: see");

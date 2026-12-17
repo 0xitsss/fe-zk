@@ -856,8 +856,8 @@ fn eip4844_point_evaluation() uses (call: Call, ctx: Ctx) {
 ### (g) FRI/STARK (Plonky3)
 
 What is supported: **one family**. A Plonky3 0.8.0 `p3-uni-stark` proof of any AIR that implements the `Air` trait
-(`verify<A: Air>`; shipped: the **Fibonacci AIR** with 2 columns and public values `(a, b, x)`, and a 6-column
-multiplication AIR; one quotient chunk), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
+(`verify<A: Air>`; shipped: the **Fibonacci AIR** with 2 columns and public values `(a, b, x)`, a 6-column
+multiplication AIR, and a golden-section AIR of degree 4 with 4 quotient chunks), over KoalaBear with the degree-4 extension, FRI with arity 2, Keccak-256 Merkle commitments and
 the Keccak `SerializingChallenger32`. The verifier logic is written once; what varies is a small
 configuration module (`FriParams`: trace width, trace height, blowup, final polynomial, number of queries, proof-of-work bits). Another AIR
 needs one `impl Air` (see `docs/DESIGN.md`, "Adding an AIR"), not new verifier code. The shipped secure configuration (2^10 rows, blowup 16, 20 queries, 20
@@ -1003,15 +1003,15 @@ fe-zk-gen plonky3 vectors/plonky3-stark/mul --air mul --fixture src/tests/fri_fi
   --config src/verifier/fri/config_mul.fe --name mul --min-bits 100
 ```
 
-`--air` currently knows `fib` and `mul` (the `air_info` table in `gen/fe-zk-gen/src/plonky3.rs`, and the `AIRS`
+`--air` currently knows `fib`, `mul` and `golden` (the `air_info` table in `gen/fe-zk-gen/src/plonky3.rs`, and the `AIRS`
 table of `emit_fe.py`). A new AIR adds one line to each: module, type name and constant prefix.
 
 **4. Test it** with the shared suite (copy `src/tests/fri_mul.fe`): the real proof is accepted; tampered openings,
 commitments, final polynomial, public values, proof of work, width and non-canonical words are rejected; changing
 any transcript input changes the challenges.
 
-Not supported yet: constraint degree above 2 (each contract `static_assert`s `air_checked<A>()`, which requires one chunk; `verify` still rejects any other count), preprocessed and permutation
-traces, zero-knowledge mode, fields other than KoalaBear.
+The quotient splits into `quotient_chunks_count` chunks, a power of two in `1..=16` (`FriParams.quotient_chunks`).
+Not supported yet: preprocessed and permutation traces, zero-knowledge mode, fields other than KoalaBear.
 
 ## 5. Using the library directly
 

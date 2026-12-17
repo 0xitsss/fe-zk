@@ -183,13 +183,35 @@ def trait_surface(path, trait, names):
     return out
 
 
+def reexported(path):
+    """Names a module re-exports with `pub use`. Helpers that are `pub` only so a sibling
+    module can call them are not in this set, and stay out of the API table."""
+    text = read(path)
+    names = set()
+    for m in re.finditer(r"^pub use [\w:]+::\{([^}]*)\}", text, re.M):
+        for n in m.group(1).split(","):
+            n = n.strip()
+            if not n:
+                continue
+            if " as " in n:
+                n = n.split(" as ", 1)[1].strip()
+            names.add(n)
+    for m in re.finditer(r"^pub use [\w:]+::(\w+)\s*$", text, re.M):
+        names.add(m.group(1))
+    return names
+
+
 def module_files(mod):
-    """Files of the verifier module `mod`: its own file, plus `halo2/common.fe`. Generated
-    per-circuit modules and the FRI configuration submodules are not part of the listing."""
+    """Files of the verifier module `mod`: its own file, plus `halo2/common.fe` and the FRI
+    logic modules that `fri.fe` re-exports. Generated per-circuit modules, FRI configuration
+    and AIR submodules, and `fri/arith.fe` are not part of the listing."""
     base = os.path.join(SRC, "verifier", mod)
     files = [base + ".fe"]
     if mod == "halo2":
         files.append(os.path.join(base, "common.fe"))
+    if mod == "fri":
+        for name in ("layout", "transcript", "query", "domain", "quotient"):
+            files.append(os.path.join(base, name + ".fe"))
     return files
 
 
@@ -257,6 +279,11 @@ def main():
         out.append("|---|---|---|---|")
         rows = list(items)
         if short == "fri":
+            keep = reexported(os.path.join(SRC, "verifier", "fri.fe"))
+            rows = [
+                row for row in rows
+                if os.path.basename(row[1]) == "fri.fe" or row[0] in keep
+            ]
             air = os.path.join(SRC, "verifier", "fri", "air.fe")
             rows.extend(trait_surface(air, "Air", ["WIDTH", "WIDTH_LEN", "NUM_PUBLIC", "PUBLIC_LEN", "eval"]))
             rows.extend(trait_surface(air, "Columns", ["local", "next", "public_value"]))

@@ -42,6 +42,7 @@ enum Cmd {
 enum AirArg {
     Fib,
     Mul,
+    Golden,
 }
 
 #[derive(Args)]
@@ -75,6 +76,7 @@ fn run_plonky3(a: Plonky3Args) -> ExitCode {
         air: match a.air {
             AirArg::Fib => "fib".into(),
             AirArg::Mul => "mul".into(),
+            AirArg::Golden => "golden".into(),
         },
         vectors: a.vectors,
         min_bits: a.min_bits,

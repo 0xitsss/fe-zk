@@ -1,0 +1,135 @@
+//! KoalaBear word arithmetic shared by the FRI verifier: canonical checks, extension loads,
+//! two-adic generators and the fold-round leaf hash. `fri.fe` does not re-export these names.
+use core::ptr::{MemArray, offset_bytes}
+use std::evm::crypto::{keccak_words, mulmod}
+use ingot::field::{Field, KoalaBear}
+use ingot::field::ext::KoalaBearExt4
+use ingot::verifier::fri::merkle::load
+
+type E = KoalaBearExt4
+
+pub const KB_P: u256 = 0x7f000001
+/// Plonky3 `KoalaBear::GENERATOR`, the coset shift of the committed domains.
+pub const KB_GENERATOR: u256 = 3
+/// `KoalaBear::two_adic_generator(24)`; smaller generators are its powers.
+pub const KB_TWO_ADIC_24: u256 = 1791270792
+
+const M32: u256 = 0x100000000
+const T64: u256 = 0x10000000000000000
+const T96: u256 = 0x1000000000000000000000000
+const T128: u256 = 0x100000000000000000000000000000000
+const T160: u256 = 0x10000000000000000000000000000000000000000
+const T192: u256 = 0x1000000000000000000000000000000000000000000000000
+const T224: u256 = 0x100000000000000000000000000000000000000000000000000000000
+const BYTE_MASK: u256 = 0x00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff00ff
+const HALF_MASK: u256 = 0x0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff0000ffff
+
+/// `p[i]` without a bounds check: `i` must be inside the allocation (callers assert the range).
+#[inline(always)]
+#[arithmetic(unchecked)]
+pub fn rd(_ base: *u256, _ i: u256) -> u256 {
+    unsafe {
+        *offset_bytes(base, i * 32)
+    }
+}
+
+#[inline(always)]
+pub fn at(_ p: MemArray<u256>, _ i: u256) -> u256 {
+    load(p, i)
+}
+
+/// Decode a canonical felt. Callers must have run `proof_is_canonical`; a non-canonical
+/// value here would be a verifier bug, so this reverts instead of reducing.
+pub fn kb(_ v: u256) -> KoalaBear {
+    KoalaBear::from_canonical(v).unwrap()
+}
+
+/// The extension element stored in the 4 words starting at `i`.
+pub fn extw(_ p: MemArray<u256>, _ i: u256) -> E {
+    E::new(
+        kb(at(p, i)),
+        kb(at(p, i + 1)),
+        kb(at(p, i + 2)),
+        kb(at(p, i + 3)),
+    )
+}
+
+/// All `n` words from `from` are `< p`, without a branch per word.
+///
+/// A word `v` is canonical iff `v < p = 0x7f000001`. `v >> 31 != 0` catches every `v >= 2^31`
+/// (whatever its size); for `v < 2^31` the sum `v + 0xffffff` is `< 2^32` (no overflow) and
+/// `(v + 0xffffff) >> 31 != 0` iff `v >= 2^31 - 0xffffff = p`. For `v >= 2^31` the sum may wrap
+/// modulo `2^256` (unchecked arithmetic, the only bound needed is the one above), which cannot
+/// matter because the first term already flags it. The flags are OR-ed together.
+#[arithmetic(unchecked)]
+pub fn words_canonical(_ p: MemArray<u256>, _ from: u256, _ n: u256) -> bool {
+    var bad: u256 = 0
+    var i: u256 = from
+    let end = from + n
+    assert(end <= (p.len() as u256))
+    let base = p.ptr()
+    while i < end {
+        let v = unsafe {
+            *offset_bytes(base, i * 32)
+        }
+        bad = bad | (v >> 31) | ((v + 0xffffff) >> 31)
+        i += 1
+    }
+    bad == 0
+}
+
+/// `KoalaBear::two_adic_generator(k)` for `k <= 24`.
+pub fn two_adic_generator(_ k: u256) -> KoalaBear {
+    kb(KB_TWO_ADIC_24).pow(1 << (24 - k))
+}
+
+/// `x^(2^k)` by `k` squarings.
+pub fn pow2_loop(_ x: u256, _ k: u256) -> u256 {
+    var r = x
+    var i: u256 = 0
+    while i < k {
+        r = mulmod(r, r, KB_P)
+        i += 1
+    }
+    r
+}
+
+/// 0 iff `v < p`: `v >> 31` flags every `v >= 2^31` (any size); for `v < 2^31` the sum
+/// `v + 0xffffff` is `< 2^32` and reaches bit 31 iff `v >= 2^31 - 0xffffff = p`. For `v >= 2^31`
+/// the sum may wrap modulo `2^256` (unchecked), which cannot matter: the first term already
+/// flags it.
+#[inline(always)]
+#[arithmetic(unchecked)]
+pub fn noncanonical(_ v: u256) -> u256 {
+    (v >> 31) | ((v + 0xffffff) >> 31)
+}
+
+/// `keccak256` input of a fold-round leaf: the Plonky3 serialization of the 8 felts
+/// `a0..a3 || b0..b3` (each the 4 little-endian bytes of its Montgomery form `v * 2^32 mod p`),
+/// which is exactly one 32-byte word, built in one go: 8 reductions, then one byte swap of
+/// all 8 lanes at once. Inputs canonical (`< p < 2^31`), so `v * 2^32 < 2^63`, each lane
+/// `m < 2^31` and `m * 2^(32 k)` for `k <= 7` stays below `2^255` and the lanes do not overlap.
+#[inline(always)]
+#[arithmetic(unchecked)]
+pub fn leaf8(
+    _ a0: u256,
+    _ a1: u256,
+    _ a2: u256,
+    _ a3: u256,
+    _ b0: u256,
+    _ b1: u256,
+    _ b2: u256,
+    _ b3: u256,
+) -> u256 {
+    var w = ((a0 * M32) % KB_P) * T224
+    w = w | (((a1 * M32) % KB_P) * T192)
+    w = w | (((a2 * M32) % KB_P) * T160)
+    w = w | (((a3 * M32) % KB_P) * T128)
+    w = w | (((b0 * M32) % KB_P) * T96)
+    w = w | (((b1 * M32) % KB_P) * T64)
+    w = w | (((b2 * M32) % KB_P) * M32)
+    w = w | ((b3 * M32) % KB_P)
+    // swap the bytes inside every 32-bit lane; the masked parts shifted up stay in their lane
+    w = ((w & BYTE_MASK) * 256) | ((w >> 8) & BYTE_MASK)
+    keccak_words([((w & HALF_MASK) * 65536) | ((w >> 16) & HALF_MASK)])
+}

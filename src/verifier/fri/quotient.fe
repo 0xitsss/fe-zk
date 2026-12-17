@@ -1,0 +1,192 @@
+//! Quotient chunks: basis of the degree-4 extension, recomposition at `zeta`, and the AIR
+//! constraint check that divides by `Z_H(zeta)`. `fri.fe` re-exports `check_air`.
+use core::ptr::MemArray
+use ingot::field::{Field, KoalaBear}
+use ingot::field::ext::KoalaBearExt4
+use ingot::verifier::fri::air::{Air, Columns, VerifierColumns}
+use ingot::verifier::fri::arith::{at, extw, kb, two_adic_generator}
+use ingot::verifier::fri::domain::{quotient_chunk_shift, vanishing_at, vanishing_at_base}
+use ingot::verifier::fri::layout::{off_quotient_chunk, off_trace_local, off_trace_next}
+use super::{Challenges, FriParams}
+
+type E = KoalaBearExt4
+
+/// Copy `A::WIDTH` extension elements starting at word `off` into a fixed array. `const fn`
+/// eval cannot index the proof `MemArray`.
+fn load_ext<const N: usize>(_ p: MemArray<u256>, _ off: u256) -> [E; N] {
+    var row: [E; N] = [E::zero(); N]
+    var i: usize = 0
+    while i < N {
+        row[i] = extw(p, off + 4 * (i as u256))
+        i += 1
+    }
+    row
+}
+
+/// The `A::NUM_PUBLIC` public values as extension elements. Each word was range-checked
+/// before this.
+fn load_public<const N: usize>(_ public: MemArray<u256>) -> [E; N] {
+    var row: [E; N] = [E::zero(); N]
+    var i: usize = 0
+    while i < N {
+        row[i] = E::from_base(kb(at(public, i as u256)))
+        i += 1
+    }
+    row
+}
+
+/// `e_i`, the i-th basis element of the degree-4 extension (`i < 4`).
+fn ext_basis(_ i: u256) -> E {
+    E::new(
+        if i == 0 {
+            KoalaBear::one()
+        } else {
+            KoalaBear::zero()
+        },
+        if i == 1 {
+            KoalaBear::one()
+        } else {
+            KoalaBear::zero()
+        },
+        if i == 2 {
+            KoalaBear::one()
+        } else {
+            KoalaBear::zero()
+        },
+        if i == 3 {
+            KoalaBear::one()
+        } else {
+            KoalaBear::zero()
+        },
+    )
+}
+
+/// One quotient chunk at `off`: `sum_{e=0..3} e_e * chunk_e`.
+fn chunk_value(_ p: MemArray<u256>, _ off: u256) -> E {
+    var q = E::zero()
+    var e: u256 = 0
+    while e < 4 {
+        q = q.add(ext_basis(e).mul(extw(p, off + 4 * e)))
+        e += 1
+    }
+    q
+}
+
+/// `recompose_quotient_from_chunks`: `Q(zeta) = sum_i zp_i * q_i(zeta)`,
+/// `zp_i = prod_{j != i} Z_{D_j}(zeta) / Z_{D_j}(s_i)`. One chunk has an empty product, `zp = 1`.
+fn recompose_quotient(_ c: FriParams, _ p: MemArray<u256>, _ zeta: E) -> Option<E> {
+    let k = c.quotient_chunks
+    let log_n = c.log_n
+    var quotient = E::zero()
+    var i: u256 = 0
+    while i < k {
+        let s_i = quotient_chunk_shift(log_n, k, i)
+        var zp = E::one()
+        var j: u256 = 0
+        while j < k {
+            if j != i {
+                let s_j = quotient_chunk_shift(log_n, k, j)
+                let num = match vanishing_at(s_j, log_n, zeta) {
+                    Option::Some(v) => v,
+                    Option::None => {
+                        return Option::None
+                    },
+                }
+                let den = match vanishing_at_base(s_j, log_n, s_i) {
+                    Option::Some(v) => v,
+                    Option::None => {
+                        return Option::None
+                    },
+                }
+                let inv_den = match den.inv() {
+                    Option::Some(v) => v,
+                    Option::None => {
+                        return Option::None
+                    },
+                }
+                zp = zp.mul(num.scale(inv_den))
+            }
+            j += 1
+        }
+        let q_i = chunk_value(p, off_quotient_chunk(c) + 16 * i)
+        quotient = quotient.add(zp.mul(q_i))
+        i += 1
+    }
+    Option::Some(quotient)
+}
+
+/// `p3_uni_stark::verify_constraints` + `recompose_quotient_from_chunks` for the AIR `A`:
+/// `A::eval(..) / Z_H(zeta) == quotient(zeta)`, where `A::eval` folds the constraints with
+/// `alpha` in Plonky3's assertion order (`fri/air.fe`). The AIR sees the claimed trace rows at
+/// `zeta` and `zeta * g`, the public values and the first/last/transition selectors.
+pub fn check_air<A: Air>(
+    _ c: FriParams,
+    _ p: MemArray<u256>,
+    _ public: MemArray<u256>,
+    _ ch: Challenges,
+) -> bool {
+    let zeta = ch.zeta
+    let one = E::one()
+    let h = two_adic_generator(c.log_n)
+    let h_inv = match h.inv() {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    // Z_H(zeta) = zeta^n - 1; zeta on the trace domain is rejected (Plonky3 would divide by 0)
+    let z_h = zeta.exp_power_of_2(c.log_n as usize).sub(one)
+    if z_h.is_zero() {
+        return false
+    }
+    let z_h_inv = match z_h.inv() {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    // zeta != 1 and zeta != h^-1 follow from Z_H(zeta) != 0
+    let inv_first = match zeta.sub(one).inv() {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    let h_inv_ext = E::from_base(h_inv)
+    let inv_last = match zeta.sub(h_inv_ext).inv() {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    let is_first = z_h.mul(inv_first)
+    let is_last = z_h.mul(inv_last)
+    let is_transition = zeta.sub(h_inv_ext)
+
+    // the claimed trace rows at zeta (local) and zeta * g (next). A const fn cannot index a
+    // MemArray, so the rows are copied into arrays of length A::WIDTH before eval.
+    let local = load_ext<A::WIDTH_LEN>(p, off_trace_local())
+    let next = load_ext<A::WIDTH_LEN>(p, off_trace_next(c))
+    let pubs = load_public<A::PUBLIC_LEN>(public)
+    let acc = with (
+        Columns<E> = VerifierColumns<A::WIDTH_LEN, A::PUBLIC_LEN> {
+            local,
+            next,
+            public: pubs,
+            alpha: ch.alpha,
+            is_first,
+            is_last,
+            is_transition,
+        },
+    ) {
+        A::eval<E>()
+    }
+
+    let quotient = match recompose_quotient(c, p, zeta) {
+        Option::Some(v) => v,
+        Option::None => {
+            return false
+        },
+    }
+    acc.mul(z_h_inv).eq(quotient)
+}

@@ -1,0 +1,55 @@
+//! Golden-section AIR over KoalaBear. One step of `x |-> 1 + 1/x` is
+//! `x' * x - x - 1 = 0` (degree 2, one quotient chunk). A row holds three consecutive
+//! terms `(x0, x1, x2)` and one constraint is the product of the two steps, degree 4,
+//! so the quotient splits into 4 chunks. Each step is also asserted on its own: the
+//! product alone is zero when only one factor is.
+//!
+//! The Rust definition is `GoldenAir` in `vectors/plonky3-stark/src/main.rs`.
+//!
+//! Constraints, in Plonky3's assertion order:
+//! 1. every row:  `x1 * x0 - x0 - 1 = 0`                              degree 2
+//! 2. every row:  `x2 * x1 - x1 - 1 = 0`                              degree 2
+//! 3. every row:  `(x1 * x0 - x0 - 1) * (x2 * x1 - x1 - 1) = 0`       degree 4
+//! 4. transition: `x1 = next.x0`                                      degree 1
+//! 5. transition: `x2 = next.x1`                                      degree 1
+//! 6. first row:  `x0 = pv0`                                          degree 2
+//!
+//! Packed degrees are `[2, 2, 4, 1, 1, 2]`. Their maximum is the symbolic accumulator's
+//! degree. `verify` computes it; this module does not store it.
+use ingot::field::ext::Expr
+use ingot::verifier::fri::air::{Air, Columns, Sym, SymColumns}
+
+pub struct GoldenAir {}
+
+pub const fn golden_eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+    let x0 = ctx.local(0)
+    let x1 = ctx.local(1)
+    let x2 = ctx.local(2)
+    let step0 = x1.mul(x0).sub(x0).sub(E::one())
+    let step1 = x2.mul(x1).sub(x1).sub(E::one())
+    var acc = E::zero()
+    acc = ctx.assert_all(acc, step0)
+    acc = ctx.assert_all(acc, step1)
+    acc = ctx.assert_all(acc, step0.mul(step1))
+    acc = ctx.assert_transition(acc, x1.sub(ctx.next(0)))
+    acc = ctx.assert_transition(acc, x2.sub(ctx.next(1)))
+    ctx.assert_first(acc, x0.sub(ctx.public_value(0)))
+}
+
+/// The symbolic accumulator: degree 4, packed degrees `[2, 2, 4, 1, 1, 2]`.
+pub const fn golden_symbolic() -> Sym {
+    with (Columns<Sym> = SymColumns {}) {
+        golden_eval<Sym>()
+    }
+}
+
+impl Air for GoldenAir {
+    const WIDTH: u256 = 3
+    const WIDTH_LEN: usize = 3
+    const NUM_PUBLIC: u256 = 1
+    const PUBLIC_LEN: usize = 1
+
+    const fn eval<E: Expr>() -> E uses (ctx: Columns<E>) {
+        golden_eval()
+    }
+}

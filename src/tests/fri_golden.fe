@@ -1,0 +1,183 @@
+//! Four quotient chunks (`config_golden`): a Plonky3 proof of the golden-section AIR, degree 4,
+//! run through the shared suite `fri_suite.fe`. The configuration is the small demo (11
+//! conjectured bits), not a secure one. Fixture: `fri_fixture_golden.fe`.
+use std::evm::Evm
+use ingot::verifier::fri::{public_values, verify}
+use ingot::verifier::fri::air_golden::GoldenAir
+use ingot::verifier::fri::config_golden::{CONJECTURED_BITS, MAX_PROOF_WORDS, PARAMS}
+use ingot::verifier::fri::{conjectured_bits, proof_words}
+use ingot::tests::fri_suite
+use ingot::tests::fri_fixture_golden::{
+    GOLDEN_PROOF_WORDS,
+    GOLDEN_PUBLIC,
+    TR_ALPHA,
+    TR_BETAS,
+    TR_FRI_ALPHA,
+    TR_INDICES,
+    TR_ZETA,
+    golden_proof,
+}
+
+#[test]
+fn golden_config_matches_fixture() {
+    assert(PARAMS.quotient_chunks == 4)
+    assert(PARAMS.width == 3)
+    assert(GOLDEN_PROOF_WORDS <= MAX_PROOF_WORDS)
+    assert(
+        proof_words(PARAMS, golden_proof()) == (GOLDEN_PROOF_WORDS as u256),
+    )
+    assert(conjectured_bits(PARAMS) == CONJECTURED_BITS)
+    // 2 * 4 + 3: not a secure configuration (see the module doc of `verifier/fri.fe`)
+    assert(CONJECTURED_BITS == 11)
+    fri_suite::layout_is_consistent(PARAMS, golden_proof())
+}
+
+#[test]
+fn golden_transcript_matches_plonky3() {
+    fri_suite::transcript_matches(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+        TR_ALPHA,
+        TR_ZETA,
+        TR_FRI_ALPHA,
+        TR_BETAS,
+        TR_INDICES,
+    )
+}
+
+#[test]
+fn golden_accepts_plonky3_proof() {
+    fri_suite::accepts<GoldenAir>(PARAMS, golden_proof(), public_values(GOLDEN_PUBLIC))
+}
+
+#[test]
+fn golden_rejects_tampered_merkle_siblings() {
+    fri_suite::rejects_tampered_merkle_siblings<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_tampered_opened_values() {
+    fri_suite::rejects_tampered_opened_values<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_tampered_final_poly() {
+    fri_suite::rejects_tampered_final_poly<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_wrong_public_values() {
+    fri_suite::rejects_wrong_public_values<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_changed_commitments() {
+    fri_suite::rejects_changed_commitments<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_nonzero_commit_pow_witness() {
+    fri_suite::rejects_nonzero_commit_pow_witness<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_bad_proof_of_work_witness() {
+    fri_suite::rejects_bad_proof_of_work_witness<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_non_canonical_elements() {
+    fri_suite::rejects_non_canonical_elements<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_rejects_wrong_configuration() {
+    fri_suite::rejects_wrong_configuration<GoldenAir>(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_transcript_binds_public_values_and_trace_commitment() {
+    fri_suite::transcript_binds_public_values_and_trace_commitment(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_transcript_binds_claimed_evaluations() {
+    fri_suite::transcript_binds_claimed_evaluations(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_transcript_binds_fri_commitments() {
+    fri_suite::transcript_binds_fri_commitments(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[test]
+fn golden_transcript_binds_final_poly_and_query_pow() {
+    fri_suite::transcript_binds_final_poly_and_query_pow(
+        PARAMS,
+        golden_proof(),
+        public_values(GOLDEN_PUBLIC),
+    )
+}
+
+#[event]
+struct GasUsed { what: u256, gas: u256 }
+
+#[test]
+fn golden_gas_of_verification() uses (evm: mut Evm) {
+    let proof = golden_proof()
+    let pubv = public_values(GOLDEN_PUBLIC)
+    let g0 = evm.gas()
+    let ok = verify<GoldenAir>(PARAMS, proof, pubv)
+    let used = g0 - evm.gas()
+    evm.emit(GasUsed { what: 4, gas: used })
+    assert(ok)
+}

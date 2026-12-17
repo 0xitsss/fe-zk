@@ -1,0 +1,47 @@
+{
+  "air": "Golden: columns (x0,x1,x2); steps x1*x0-x0-1 and x2*x1-x1-1, and their product (degree 4, 4 chunks); transition shifts the window; first row x0=pv0",
+  "challenge_field": "BinomialExtensionField<KoalaBear,4>, x^4 = 3",
+  "challenger": "SerializingChallenger32<KoalaBear, HashChallenger<u8, Keccak256Hash, 32>>, initial state empty",
+  "commit_proof_of_work_bits": 0,
+  "degree_bits": 4,
+  "field": "KoalaBear p = 2^31 - 2^24 + 1",
+  "hash": "Keccak256Hash over SerializingHasher (little-endian u32 bytes); compress = keccak256(left || right)",
+  "log_blowup": 2,
+  "log_final_poly_len": 1,
+  "log_trace_rows": 4,
+  "num_queries": 4,
+  "num_quotient_chunks": 4,
+  "opened_trace_local": [
+    [
+      1846294348,
+      313628363,
+      1292847017,
+      797418851
+    ],
+    [
+      1876884221,
+      183474279,
+      1866178927,
+      862377894
+    ],
+    [
+      353054474,
+      391836381,
+      225443970,
+      1281014085
+    ]
+  ],
+  "plonky3": "p3-uni-stark / p3-fri / p3-challenger / p3-merkle-tree / p3-keccak / p3-koala-bear =0.8.0 (crates.io)",
+  "public_values": [
+    2
+  ],
+  "query_proof_of_work_bits": 3,
+  "soundness": {
+    "conjectured_bits": 11,
+    "conjectured_formula": "log_blowup * num_queries + query_proof_of_work_bits (p3_fri FriParameters::conjectured_soundness_bits)",
+    "log2_eps_commit_phase": -86.83874054126983,
+    "proven_johnson_m10_bits": 6.718442688434408,
+    "proven_unique_decoding_bits": 5.712287620450551
+  },
+  "trace_width": 3
+}

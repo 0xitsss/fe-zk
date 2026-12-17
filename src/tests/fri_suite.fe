@@ -29,6 +29,7 @@ use ingot::verifier::fri::{
     params_valid,
     proof_is_canonical,
     proof_words,
+    quotient_claim_words,
     q_fold_sibling,
     q_quotient_row,
     q_trace_row,
@@ -435,6 +436,11 @@ pub fn rejects_wrong_configuration<A: Air>(
     assert(params_valid(c2))
     assert(!air_matches<A>(c2))
     assert(!verify<A>(c2, p, public))
+    // a configuration whose quotient chunk count is not the AIR's is rejected
+    c2 = c
+    c2.quotient_chunks = c.quotient_chunks + c.quotient_chunks
+    assert(!air_matches<A>(c2))
+    assert(!verify<A>(c2, p, public))
     // out-of-range parameters are rejected up front
     c2 = c
     c2.num_queries = 0
@@ -475,8 +481,9 @@ pub fn transcript_binds_public_values_and_trace_commitment(
     assert(ne(cc.zeta, base.zeta))
 }
 
-/// Rule 5, part 2: each claimed evaluation (all `2 W + 4` extension elements of trace_local, trace_next
-/// and the quotient chunk: `8 W + 16` words, every one tried) changes the FRI batching challenge.
+/// Rule 5, part 2: each claimed evaluation (all `2 W + 4 K` extension elements of trace_local,
+/// trace_next and the quotient chunks: `8 W + 16 K` words, every one tried) changes the FRI
+/// batching challenge.
 pub fn transcript_binds_claimed_evaluations(
     _ c: FriParams,
     _ p: MemArray<u256>,
@@ -484,7 +491,7 @@ pub fn transcript_binds_claimed_evaluations(
 ) {
     let base = replay_transcript(c, p, public)
     var w: u256 = 0
-    while w < 8 * c.width + 16 {
+    while w < 8 * c.width + quotient_claim_words(c) {
         let cc = challenges_after(c, p, public, off_trace_local() + w, BUMP)
         assert(!ne(cc.zeta, base.zeta))
         assert(ne(cc.fri_alpha, base.fri_alpha))
